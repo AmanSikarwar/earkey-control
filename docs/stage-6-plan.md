@@ -259,7 +259,7 @@ The beta contains decisions [0007](decisions/0007-shorted-and-noisy-buttons.md) 
 | `dc1f19d` | `939d76bd1a16b76100a2d79639bfd9868c1bdb925835c7968d7df45638d4a616` | Installed for the run below. Records a false failure at reboot |
 | `f11b4be` | `985dd9265f609b503964d0701e0be5f73ff939ea413f415f00a83db218b037ef` | Installed, see below. Still records a false failure at reboot |
 | `9098e44` | `4b500486c665103d4c239d3f8e807d70f680c9b9bdfe7a05d8e7a87fb639fba7` | Installed, see below. Still records a false failure at reboot |
-| `7baff73` | `2d012198ad3840bda051637a1c63ed214c15ff0c6e71c9997b43a466ce279883` | Current candidate. Not installed |
+| `7baff73` | `2d012198ad3840bda051637a1c63ed214c15ff0c6e71c9997b43a466ce279883` | **Current candidate.** Installed, all checks below passed |
 
 Two clean builds from `7baff73` produced identical 883,144-byte workers, SHA-256 `05be9006c0a3c831b3e4ea037c699125a36fc716c8dd03c5f5fea6aca8862a3c`. The ELF is an AArch64 PIE with `/system/bin/linker64`, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 91 imports are in the API 31 stubs, and no host paths were found. The ZIP `earkey-control-0.2.0-beta.1.zip` is 475,726 bytes, with two byte-identical builds from package commit `95efadc`. The packaging host had Node 26.15.1, npm 11.21.3 and Python 3.14.6.
 
@@ -298,6 +298,18 @@ The `9098e44` worker kept a failure record until the restart 5 seconds later and
 | Simulated presses | 0 of 10 events while blocking, before and after. 9 of 10 while paused; Android's list holds only its last ten entries, so one was probably pushed out |
 | Shutdown | **Failed again.** The second restart, handled by `9098e44`, still saved `UnexpectedExit` |
 
-All false records had the state `stopped`, which the worker writes only when it is asked to stop. Sending the worker a termination signal produced the same record without a restart. The `7baff73` worker does not save that case unless it trips the restart latch, and both earlier attempts are removed. It still counts as a failure. A host test covers the rule. It has not run on the phone.
+All false records had the state `stopped`, which the worker writes only when it is asked to stop. Sending the worker a termination signal produced the same record without a restart. The `7baff73` worker does not save that case unless it trips the restart latch, and both earlier attempts are removed. It still counts as a failure. A host test covers the rule.
 
-Still open: the shutdown fix, a longer suspend run, calls, the microphone, and Type-C earphones.
+The current package, worker `7baff73`, was then installed over `9098e44`, followed by two restarts:
+
+| Check | Result |
+| --- | --- |
+| Install | Pinned ZIP and worker digests matched. Settings, enrollments and Block all were kept through both restarts, and the jack was active again each time |
+| Real crash | The worker was killed. The failure was saved with the state `active`, and blocking resumed within 15 seconds |
+| Simulated presses | 0 of 10 events while blocking, 10 of 10 while paused, 0 of 10 after resume |
+| Shutdown | **Passed.** The second restart, handled by `7baff73`, left the crash record byte-identical |
+| Requested stop | A termination signal to the worker also left the record unchanged, and blocking resumed |
+
+A shutdown still counts as a failure in the running supervisor. Two real failures followed by a restart within 10 minutes therefore set the restart latch, and blocking stays off until it is cleared.
+
+Still open: a longer suspend run, calls, the microphone, and Type-C earphones with real button presses. The phone's own keys were checked with the `f11b4be` build only.

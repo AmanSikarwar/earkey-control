@@ -44,20 +44,73 @@ class ModuleTests(unittest.TestCase):
                "ARCH": "arm64", "API": "37", "MODPATH": str(modpath)} | overrides
         env = {k: v for k, v in env.items() if v is not None}
         command = ('abort() { printf "abort:%s\\n" "$1"; exit 1; }; '
-                   'set_perm() { :; }; ui_print() { :; }; '
+                   'set_perm() { :; }; ui_print() { printf "%s\\n" "$1" >&2; }; '
                    'set_perm_recursive() { abort "! Installer must preserve manager permissions"; }; '
                    f'. {script}; printf "ok\\n"')
         return subprocess.run(["dash", "-c", command], env=env, capture_output=True,
                               text=True, timeout=8)
 
-    def test_installer_requires_kernelsu_boot_mode_arm64_and_api_31(self):
+    def test_installer_requires_a_known_manager_boot_mode_arm64_and_api_31(self):
         for change in ({"BOOTMODE": "false"}, {"KSU": None}, {"KSU": "false"},
+                       {"APATCH": "true"}, {"KSU": None, "MAGISK_VER_CODE": "0"},
                        {"ARCH": "arm"}, {"API": "30"}, {"API": "thirty"}, {"API": None}):
             with self.subTest(change=change):
                 result = self.install(**change)
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertTrue(result.stdout.startswith("abort:"), result.stdout)
                 self.assertFalse(self.storage.exists())
+
+    def test_installer_names_the_untested_managers(self):
+        magisk = {"MAGISK_VER_CODE": "28000"}
+        for change, note in ((magisk, None),
+                             ({"KSU": None} | magisk, "Magisk is untested"),
+                             ({"KSU": None, "APATCH": "true"} | magisk, "APatch is untested")):
+            with self.subTest(change=change):
+                result = self.install(**change)
+                self.assertEqual(result.stdout, "ok\n")
+                self.assertEqual("untested" in result.stderr, note is not None)
+                self.assertIn(note or "", result.stderr)
+
+    def action(self, status, enroll=0):
+        moddir = self.root / "action"
+        shutil.rmtree(moddir, ignore_errors=True)
+        (moddir / "bin").mkdir(parents=True)
+        (moddir / "status").write_text(status)
+        worker = moddir / "bin/earkey-worker"
+        worker.write_text('#!/bin/sh\n[ "$1" = status ] && exec cat status\n'
+                          'echo "$*" >> calls\n[ "$1" = enroll ] && exit ' + str(enroll) + '\nexit 0\n')
+        worker.chmod(0o755)
+        sleep = self.bin / "sleep"
+        sleep.write_text("#!/bin/sh\n")
+        sleep.chmod(0o755)
+        script = self.script("action.sh", moddir)
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
+        result = subprocess.run(["dash", str(script)], env=env, timeout=8, capture_output=True, text=True)
+        calls = moddir / "calls"
+        return result, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_action_sets_up_then_pauses_and_resumes(self):
+        saved = ("enrollments=1\nstay_inactive=false\nenabled=true\npaused=false\n"
+                 "boot_disabled=false\nrestart_latch=false\nprofiles=1\nworker=state=active\n")
+        for old, new, calls in (
+            ("enrollments=1", "enrollments=0", ["enroll usb", "apply block-all enable"]),
+            ("restart_latch=false", "restart_latch=true", ["clear-latch"]),
+            ("boot_disabled=false", "boot_disabled=true", ["enable-next-boot"]),
+            ("stay_inactive=false", "stay_inactive=true", ["enable-next-boot"]),
+            ("paused=false", "paused=true", ["resume"]),
+            ("profiles=1", "profiles=0", ["apply block-all enable"]),
+            ("enabled=true", "enabled=false", ["enable"]),
+            ("", "", ["pause"]),
+        ):
+            with self.subTest(new=new):
+                result, seen = self.action(saved.replace(old, new))
+                self.assertEqual((result.returncode, seen), (0, calls), result)
+                self.assertIn("state=active", result.stdout)
+
+    def test_action_blocks_nothing_without_supported_earphones(self):
+        result, seen = self.action("enrollments=0\n", enroll=1)
+        self.assertEqual((result.returncode, seen), (1, ["enroll usb"]))
+        self.assertIn("enroll jack", result.stdout)
 
     def test_installer_creates_private_storage_and_keeps_existing_settings(self):
         result = self.install()
@@ -151,11 +204,13 @@ class ModuleTests(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             names = archive.namelist()
             for required in ("module.prop", "customize.sh", "service.sh", "uninstall.sh",
+                             "action.sh", "META-INF/com/google/android/update-binary",
                              "skip_mount", "bin/earkey-worker", "bin/earkey-worker.sha256",
                              "LICENSE", "THIRD_PARTY_NOTICES.md", "webroot/index.html",
                              "webroot/style.css", "webroot/main.js", "webroot/status.js"):
                 self.assertIn(required, names)
             self.assertFalse(any(n.startswith("webroot/") and n.endswith(".ts") for n in names))
+            self.assertEqual(archive.read("META-INF/com/google/android/updater-script"), b"#MAGISK\n")
             page = archive.read("webroot/index.html").decode()
             self.assertIn("script-src 'self'", page)
             self.assertNotIn("http", page.replace('http-equiv', ''))

@@ -1,0 +1,13 @@
+#!/sbin/sh
+# Entry point for Magisk versions that run the installer from the ZIP.
+umask 022
+OUTFD=$2
+ZIPFILE=$3
+ui_print() { echo "$1"; }
+if [ ! -f /data/adb/magisk/util_functions.sh ]; then
+    ui_print "! Install this module from the Magisk, KernelSU or APatch app."
+    exit 1
+fi
+. /data/adb/magisk/util_functions.sh
+install_module
+exit 0

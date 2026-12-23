@@ -25,7 +25,7 @@ const EVIDENCE: Evidence = Evidence::XiaomiPixelosReforge20261110;
 const CENTER_SCAN: i32 = 0x000c_00cd;
 const LIMITS: Limits = Limits {
     stall: Duration::from_millis(100),
-    session: Duration::from_secs(5),
+    session: Some(Duration::from_secs(5)),
     tick: Duration::from_millis(20),
 };
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -404,4 +404,31 @@ fn blocked_groups_are_read_but_not_forwarded() {
     );
     assert_eq!(tally.forwarded.summary(), "0x73:down=1,repeat=0,up=1");
     assert_eq!(tally.cleanup_releases, 0);
+}
+
+#[test]
+#[ignore = "needs /dev/uinput and CAP_MKNOD; see docs/build.md"]
+fn a_session_limit_ends_an_idle_session() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dev = Dev::new();
+    let source = Proxy::create(Path::new("/dev"), INPUT_ID, &KEYS).unwrap();
+    let proxy = Proxy::create(Path::new("/dev"), INPUT_ID, &KEYS).unwrap();
+    let (event, path) = dev.node(&source);
+    let opened = Opened::open(&dev.0, &observation(&event, &path)).unwrap();
+    let end = run(
+        &opened,
+        &proxy,
+        EVIDENCE,
+        &[],
+        Limits {
+            session: Some(Duration::from_millis(100)),
+            ..LIMITS
+        },
+        &AtomicBool::new(false),
+        &mut Tally::default(),
+        |_| false,
+    );
+    assert_eq!(end.unwrap(), End::SessionLimit);
 }

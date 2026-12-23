@@ -73,7 +73,7 @@ An `Observation` lends itself to the policy matcher as a `Candidate`. The caller
 - `NativeSource` reads whole native `input_event` records from the opened non-blocking node, rejecting a partial record, and answers key-state queries with `EVIOCGKEY`.
 - `ProxySink` writes whole records to the proxy. Timestamps are zero, and uinput stamps them on write.
 - `run` takes the `EVIOCGRAB` grab only once the proxy exists. It discards the descriptor's pre-grab queue, because those records already reached Android, and returns `NotNeutral` if that queue held a key event or any key is down.
-- It then drives the engine with `poll`, bounded by the engine deadline, a tick and the total session limit. It calls `progress` with a strictly increasing counter from the loop itself, including idle waits, and stops as soon as the stop flag is set.
+- It then drives the engine with `poll`, bounded by the engine deadline, a tick and, for the diagnostic sessions only, a 15-minute session limit. It calls `progress` with a strictly increasing counter from the loop itself, including idle waits, and stops as soon as the stop flag is set.
 - On every exit, it writes key-up and report records for every key the engine may have forwarded, then releases the grab.
 - It fills a `Tally` with the key records read from the physical node and written to the proxy, by code and value, and the number of keys released at cleanup. The passthrough worker reports these counts; it never logs individual events or timestamps.
 
@@ -104,7 +104,7 @@ Each write reports the saved generation only. The active generation needs the wo
 1. Loads the enrollments and the policy verified against them. It waits while the policy is unreadable (`policy:…`), disabled (`disabled`), or paused, boot-disabled or latched (`recovery_inactive`).
 2. Scans the inventory, marks layout overrides, and asks `Policy::targets`. It waits if there is no target (`waiting_accessory`) or the targets are refused (`refused:…`). Only the first target is used for now.
 3. Opens the target, revalidates it against the descriptor and a fresh inventory, and requires no key down (`not_neutral`).
-4. Creates the decision-0004 proxy, waits for readiness, and forwards with the policy's blocked groups for that profile (`active:generation=N:blocked=…`).
+4. Creates the decision-0004 proxy, waits for readiness, and forwards with the policy's blocked groups for that profile (`active:generation=N:blocked=…`). The session has no time limit.
 
 A watcher thread sets the session's interrupt on `SIGTERM` or when the saved generation changes, so a new policy is applied by reacquiring at the next neutral boundary. A disconnect or read fault returns to waiting (`disconnected`) rather than failing. A grab conflict (`EBUSY`) is reported and waited on, never defeated. Any other session fault or a proxy creation failure exits with failure for the supervisor to count. Each session reports its tally (`worker_session=…`), and state lines are written only on change.
 

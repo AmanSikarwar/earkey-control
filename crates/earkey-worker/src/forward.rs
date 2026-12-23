@@ -4,7 +4,7 @@
 //! pre-grab queue, and abandons if that queue held a key event or any key is
 //! still down, because those events already reached Android. It runs the host
 //! engine with `poll`, reports progress from the loop itself, honors an
-//! immediate stop flag and a total session limit, and on every exit releases
+//! immediate stop flag and an optional session limit, and on every exit releases
 //! keys that may be down on the proxy before releasing the grab.
 
 use crate::device::Opened;
@@ -28,8 +28,8 @@ const EV_KEY: u16 = 1;
 pub struct Limits {
     /// Incomplete-frame and output deadline passed to the engine.
     pub stall: Duration,
-    /// Total session length.
-    pub session: Duration,
+    /// Total session length; `None` runs until stopped.
+    pub session: Option<Duration>,
     /// Maximum wait between loop iterations, so stop and progress stay timely.
     pub tick: Duration,
 }
@@ -255,14 +255,14 @@ fn pump(
     sink: &mut ProxySink<'_>,
     progress: &mut impl FnMut(u64) -> bool,
 ) -> io::Result<End> {
-    let end_at = Instant::now() + limits.session;
+    let end_at = limits.session.map(|session| Instant::now() + session);
     let mut counter = 0u64;
     loop {
         if stop.load(Ordering::SeqCst) {
             return Ok(End::Stopped);
         }
         let now = Instant::now();
-        if now >= end_at {
+        if end_at.is_some_and(|end_at| now >= end_at) {
             return Ok(End::SessionLimit);
         }
         let activity = match engine.step(source, sink, now) {
@@ -283,7 +283,10 @@ fn pump(
             Activity::WaitOutput => Some((proxy.file().as_raw_fd(), libc::POLLOUT)),
         };
         if let Some((fd, events)) = wait {
-            let mut timeout = limits.tick.min(end_at - now);
+            let mut timeout = limits.tick;
+            if let Some(end_at) = end_at {
+                timeout = timeout.min(end_at - now);
+            }
             if let Some(deadline) = engine.deadline() {
                 timeout = timeout.min(deadline.saturating_duration_since(now));
             }

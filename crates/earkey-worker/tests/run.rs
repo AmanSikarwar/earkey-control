@@ -387,7 +387,7 @@ fn an_unmeasured_device_waits_as_unsupported_without_scanning() {
         readiness: Duration::from_secs(1),
         forward: Limits {
             stall: Duration::from_millis(100),
-            session: Duration::from_secs(1),
+            session: Some(Duration::from_secs(1)),
             tick: Duration::from_millis(20),
         },
     };
@@ -436,7 +436,7 @@ fn the_policy_loop_blocks_reloads_survives_unplug_and_stops() {
         readiness: Duration::from_secs(3),
         forward: Limits {
             stall: Duration::from_millis(100),
-            session: Duration::from_secs(60),
+            session: Some(Duration::from_millis(300)),
             tick: Duration::from_millis(20),
         },
     };

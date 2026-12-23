@@ -31,10 +31,10 @@ pub const LIMITS: Limits = Limits {
     kill: Duration::from_secs(2),
     restart: Duration::from_secs(5),
 };
-/// Forwarding bounds inside the worker. The session limit exceeds any supervised diagnostic.
+/// Forwarding bounds inside the worker. The session limit applies only to diagnostics and exceeds any of them.
 pub const FORWARD: forward::Limits = forward::Limits {
     stall: Duration::from_millis(250),
-    session: Duration::from_secs(900),
+    session: Some(Duration::from_secs(900)),
     tick: Duration::from_millis(100),
 };
 const READINESS: Duration = Duration::from_secs(15);

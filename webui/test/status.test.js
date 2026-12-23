@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeGeneration, applyCommand, command, controls, describe, parse, result, savedGroups } from "../dist/status.js";
+import { activeGeneration, applyCommand, command, controls, describe, lastFailure, parse, result, savedGroups } from "../dist/status.js";
 
 const W = "/data/adb/modules/earkey_control/bin/earkey-worker";
 const base = `enrollments=1
@@ -68,6 +68,15 @@ test("measured controls and saved groups", () => {
   assert.deepEqual(savedGroups(parse("profile_blocked_groups=Center,VolumeUp,VolumeDown")), [
     "center", "volume-up", "volume-down",
   ]);
+});
+
+test("the saved failure outlives the running service's last fault", () => {
+  assert.equal(lastFailure(parse(base)), "none");
+  assert.equal(lastFailure(parse(`${base}last_failure=none\n`)), "none");
+  const saved = `${base}last_failure=time=1797834083\nlast_failure=fault=ProgressStalled\nlast_failure=failures=3\nlast_failure=worker_state=active:generation=4:blocked=Center\n`;
+  const when = new Date(1797834083000).toLocaleString();
+  assert.equal(lastFailure(parse(saved)), `ProgressStalled, ${when} (worker: active:generation=4:blocked=Center)`);
+  assert.equal(describe(parse(saved)).state, "Active");
 });
 
 test("commands are allowlisted", () => {

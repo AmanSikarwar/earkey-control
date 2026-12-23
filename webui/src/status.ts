@@ -13,7 +13,15 @@ export const OPERATIONS = [
 ] as const;
 export type Operation = (typeof OPERATIONS)[number];
 
-export const GROUPS = ["center", "volume-up", "volume-down"] as const;
+export const GROUPS = [
+  "center",
+  "volume-up",
+  "volume-down",
+  "tracks",
+  "assistant",
+  "call",
+  "other",
+] as const;
 export type GroupName = (typeof GROUPS)[number];
 
 export type Status = Map<string, string[]>;
@@ -123,17 +131,28 @@ const GROUP_FROM_STATUS: Record<string, GroupName> = {
   Center: "center",
   VolumeUp: "volume-up",
   VolumeDown: "volume-down",
+  Tracks: "tracks",
+  Assistant: "assistant",
+  Call: "call",
+  Other: "other",
 };
 
-/** The saved blocked groups of the first profile. */
+/** The saved blocked groups of all profiles; each earphone input blocks those it has. */
 export function savedGroups(status: Status): GroupName[] {
-  const value = first(status, "profile_blocked_groups");
-  if (!value || value === "none") return [];
-  return value.split(",").flatMap((g) => (GROUP_FROM_STATUS[g] ? [GROUP_FROM_STATUS[g]] : []));
+  const saved = (status.get("profile_blocked_groups") ?? []).flatMap((value) => value.split(","));
+  return GROUPS.filter((name) => saved.some((group) => GROUP_FROM_STATUS[group] === name));
 }
 
 export function label(name: GroupName): string {
-  return { center: "Center", "volume-up": "Volume Up", "volume-down": "Volume Down" }[name];
+  return {
+    center: "Center",
+    "volume-up": "Volume Up",
+    "volume-down": "Volume Down",
+    tracks: "Tracks",
+    assistant: "Assistant",
+    call: "Call",
+    other: "Other",
+  }[name];
 }
 
 /** One user-facing state with a reason and, when one exists, the recovery operation. */
@@ -202,10 +221,10 @@ export function describe(status: Status | null): Description {
   }
   const state = workerState(status) ?? "";
   switch (state) {
-    case "unsupported_environment":
+    case "needs_block_all":
       return {
         state: "Unsupported",
-        reason: "This phone or Android version has not been measured for your earphones. Their buttons work normally.",
+        reason: "This phone has a special button layout for these earphones. Choose Block all to use EarKey with them.",
       };
     case "waiting_accessory":
     case "disconnected":
@@ -249,7 +268,7 @@ export function applyCommand(groups: readonly string[] | "block-all", enable: bo
 export function result(operation: string, output: string): { ok: boolean; text: string; generation?: string } {
   const value = first(parse(output), operation);
   if (value === undefined) return { ok: false, text: output.trim() || "No response." };
-  if (operation === "enroll") return { ok: /^ok:enrolled:[a-z0-9_]+$/.test(value), text: value };
+  if (operation === "enroll") return { ok: /^ok:enrolled:.+$/.test(value), text: value };
   const generation = value.match(/^ok:saved_generation:([1-9]\d*)$/)?.[1];
   return generation ? { ok: true, text: value, generation } : { ok: false, text: value };
 }

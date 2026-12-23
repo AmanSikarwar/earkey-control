@@ -1,13 +1,15 @@
 //! Opens an inventoried input node and re-reads its identity from the descriptor.
 //!
-//! The node is opened read-only and is never read or grabbed here. The opened
-//! observation feeds `Policy::revalidate`, and `pressed_keys` supports the
-//! neutral-state check before any later acquisition.
+//! The node is opened read-only and is never read here. The opened observation
+//! feeds `Policy::revalidate`, and `pressed_keys` and `release_keys` support
+//! the neutral-state check before any later acquisition.
 
+use crate::forward::encode;
 use crate::inventory::Observation;
+use earkey_engine::Event;
 use earkey_policy::identity::{Candidate, LinuxKey, NodeInstance};
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -140,6 +142,25 @@ impl Opened {
 
     pub(crate) fn file(&self) -> &File {
         &self.file
+    }
+
+    /// Reports `keys` as released on this node, for a shorted button that would never
+    /// release itself. Every reader sees it, so it must come before the grab.
+    pub fn release_keys(&self, keys: &[LinuxKey]) -> io::Result<()> {
+        let mut events: Vec<Event> = keys
+            .iter()
+            .map(|key| Event {
+                kind: EV_KEY as u16,
+                code: key.0,
+                ..Event::default()
+            })
+            .collect();
+        events.push(Event::default());
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(format!("/proc/self/fd/{}", self.file.as_raw_fd()))?
+            .write_all(&encode(&events))
     }
 
     /// Keys the kernel currently reports as pressed. Empty means neutral.

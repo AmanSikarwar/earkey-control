@@ -3,7 +3,7 @@
 //! The loop reports progress on every pass, including while Android has not yet
 //! opened the proxy. It waits without failing while the
 //! policy is disabled or unreadable, no enrolled profile matches the running
-//! ROM and kernel, the accessory is absent, a key is down at
+//! ROM and kernel, the accessory is absent, an allowed key is down at
 //! acquisition, or another program holds a grab. It forwards with the policy's
 //! blocked groups, returns to waiting on unplug, and reacquires at the next
 //! neutral boundary when the saved generation changes. Only `SIGTERM` (the stop
@@ -12,11 +12,12 @@
 
 use crate::device::Opened;
 use crate::environment::Observed;
-use crate::forward::{self, End, Tally};
+use crate::forward::{self, Counts, End, Tally};
 use crate::inventory::{self, Observation};
 use crate::layout;
 use crate::proxy::{Proxy, wait_ready};
 use crate::proxy_check::proxy_keys;
+use crate::selection::blocked_keys;
 use earkey_engine::Fault;
 use earkey_policy::identity::{Evidence, Group};
 use earkey_policy::policy::{Policy, RecoveryLatch};
@@ -29,6 +30,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const READY_POLL: Duration = Duration::from_millis(50);
+/// Shortest time between updates of the blocked-press counts.
+const PRESSES_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Inputs for one worker process.
 pub struct Context<'a> {
@@ -132,20 +135,23 @@ fn acquire(ctx: &Context<'_>) -> Result<Acquired, String> {
         Ok(false) => return Err("revalidate:mismatch".into()),
         Err(error) => return Err(format!("revalidate:{error:?}")),
     }
-    if !opened
+    let groups: Vec<Group> = policy
+        .blocked_controls(index)
+        .map(|control| control.group)
+        .collect();
+    let blocked = blocked_keys(evidence, &groups);
+    if opened
         .pressed_keys()
         .map_err(|error| format!("neutral:{:?}", error.kind()))?
-        .is_empty()
+        .iter()
+        .any(|key| !blocked.contains(key))
     {
         return Err("not_neutral".into());
     }
     Ok(Acquired {
         opened,
         evidence,
-        groups: policy
-            .blocked_controls(index)
-            .map(|control| control.group)
-            .collect(),
+        groups,
         generation: policy.generation(),
     })
 }
@@ -157,6 +163,17 @@ pub fn status_text(state: &str) -> String {
         .and_then(|rest| rest.split(':').next())
         .unwrap_or("0");
     format!("state={state}\nactive_generation={active}\n")
+}
+
+/// Presses read and hidden from Android in this session, per blocked control.
+fn blocked_presses(evidence: Evidence, groups: &[Group], read: &Counts) -> String {
+    let counts: Vec<String> = evidence
+        .controls()
+        .iter()
+        .filter(|control| groups.contains(&control.group))
+        .map(|control| format!("{:?}:{}", control.group, read.presses(control.linux)))
+        .collect();
+    format!("blocked_presses={}\n", counts.join(","))
 }
 
 /// Runs until the stop flag ends a session or an unrecoverable fault occurs.
@@ -291,6 +308,8 @@ fn pump(
             continue;
         }
         let mut tally = Tally::default();
+        let mut in_force = String::new();
+        let mut presses = (Instant::now(), String::new());
         let end = forward::run(
             &acquired.opened,
             &proxy,
@@ -302,7 +321,7 @@ fn pump(
             },
             stop,
             &mut tally,
-            |step| {
+            |step, read| {
                 counter += 1;
                 let _ = frames
                     .write_all(&progress_frame(counter))
@@ -311,14 +330,22 @@ fn pump(
                     let groups: Vec<String> =
                         acquired.groups.iter().map(|g| format!("{g:?}")).collect();
                     active.store(acquired.generation, Ordering::SeqCst);
-                    note(
-                        report,
-                        format!(
-                            "active:generation={}:blocked={}",
-                            acquired.generation,
-                            groups.join(",")
-                        ),
+                    in_force = format!(
+                        "active:generation={}:blocked={}",
+                        acquired.generation,
+                        groups.join(",")
                     );
+                    note(report, in_force.clone());
+                }
+                if step == 1 || presses.0.elapsed() >= PRESSES_INTERVAL {
+                    presses.0 = Instant::now();
+                    let text = blocked_presses(acquired.evidence, &acquired.groups, read);
+                    if text != presses.1 {
+                        let _ = ctx
+                            .store
+                            .write_runtime(Runtime::Worker, &(status_text(&in_force) + &text));
+                        presses.1 = text;
+                    }
                 }
                 newer_generation.load(Ordering::SeqCst) > acquired.generation
             },
@@ -337,6 +364,10 @@ fn pump(
             Ok(End::NotNeutral) => note(report, "not_neutral".into()),
             Ok(End::Fault(Fault::Disconnected | Fault::Read(_))) => {
                 note(report, "disconnected".into())
+            }
+            Ok(End::Fault(Fault::SyncLost { .. })) => {
+                note(report, "resync".into());
+                thread::sleep(ctx.poll);
             }
             Ok(End::Fault(fault)) => {
                 note(report, format!("fault:{fault:?}"));

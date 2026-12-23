@@ -1,14 +1,15 @@
 //! Passthrough session: grab the verified node and forward through the proxy.
 //!
-//! The session grabs only after the proxy is ready, discards the descriptor's
-//! pre-grab queue, and abandons if that queue held a key event or any key is
-//! still down, because those events already reached Android. It runs the host
+//! The session grabs only after the proxy is ready. A blocked key that is held
+//! at that point is released for Android first, so a shorted button cannot keep
+//! the session from starting; a held allowed key abandons it. It runs the host
 //! engine with `poll`, reports progress from the loop itself, honors an
 //! immediate stop flag and an optional session limit, and on every exit releases
 //! keys that may be down on the proxy before releasing the grab.
 
 use crate::device::Opened;
 use crate::proxy::Proxy;
+use crate::selection::blocked_keys;
 use earkey_engine::{Activity, Engine, Event, Fault, Sink, Source};
 use earkey_policy::identity::{Evidence, Group, LinuxKey};
 use std::collections::BTreeMap;
@@ -22,6 +23,9 @@ const RECORD: usize = std::mem::size_of::<libc::input_event>();
 const BATCH: usize = 64;
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
+const SYN_DROPPED: u16 = 3;
+/// Tries to grab between two presses of a noisy button before waiting for the next pass.
+const GRAB_ATTEMPTS: usize = 16;
 
 /// Bounds for one supervised session.
 #[derive(Clone, Copy, Debug)]
@@ -39,7 +43,7 @@ pub struct Limits {
 pub enum End {
     Stopped,
     SessionLimit,
-    /// A key was down, or a key event was queued, at the grab transition.
+    /// An allowed key was down, or presses kept arriving, at the grab transition.
     NotNeutral,
     Fault(Fault),
 }
@@ -140,6 +144,11 @@ pub fn encode(events: &[Event]) -> Vec<u8> {
 pub struct Counts(pub BTreeMap<(u16, i32), u64>);
 
 impl Counts {
+    /// Presses of `key`, without repeats.
+    pub fn presses(&self, key: LinuxKey) -> u64 {
+        self.0.get(&(key.0, 1)).copied().unwrap_or(0)
+    }
+
     fn add(&mut self, event: &Event) {
         if event.kind == EV_KEY {
             *self.0.entry((event.code, event.value)).or_default() += 1;
@@ -178,7 +187,8 @@ pub struct Tally {
 }
 
 /// Runs one forwarding session. `progress` runs after each successful engine
-/// step. Returning true requests a stop at the next neutral boundary. `stop` is immediate.
+/// step with the key records read so far. Returning true requests a stop at the next
+/// neutral boundary. `stop` is immediate.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     opened: &Opened,
@@ -188,26 +198,37 @@ pub fn run(
     limits: Limits,
     stop: &AtomicBool,
     tally: &mut Tally,
-    mut progress: impl FnMut(u64) -> bool,
+    mut progress: impl FnMut(u64, &Counts) -> bool,
 ) -> io::Result<End> {
     let mut engine = Engine::new(evidence, 1, groups, limits.stall)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "unsupported group"))?;
     if stop.load(Ordering::SeqCst) {
         return Ok(End::Stopped);
     }
-    opened.grab(true)?;
-    let end = session(
+    let blocked = blocked_keys(evidence, groups);
+    match take_over(opened, &blocked) {
+        Ok(true) => {}
+        Ok(false) => return Ok(End::NotNeutral),
+        Err(error) => return unplugged(error),
+    }
+    let mut source = NativeSource::physical(opened);
+    let mut sink = ProxySink(proxy.file(), Counts::default());
+    let end = pump(
         opened,
         proxy,
         &mut engine,
+        &blocked,
         limits,
         stop,
-        tally,
+        &mut source,
+        &mut sink,
         &mut progress,
     );
+    tally.read = source.counts;
+    tally.forwarded = sink.1;
     tally.cleanup_releases = release(proxy, &engine);
     let ungrab = opened.grab(false);
-    match (end?, ungrab) {
+    match (end.or_else(unplugged)?, ungrab) {
         (end, Ok(())) => Ok(end),
         // A faulted session may have lost its device; closing the descriptor releases the grab.
         (End::Fault(fault), Err(_)) => Ok(End::Fault(fault)),
@@ -215,33 +236,62 @@ pub fn run(
     }
 }
 
-fn session(
-    opened: &Opened,
-    proxy: &Proxy,
-    engine: &mut Engine,
-    limits: Limits,
-    stop: &AtomicBool,
-    tally: &mut Tally,
-    progress: &mut impl FnMut(u64) -> bool,
-) -> io::Result<End> {
-    if drain_had_keys(opened)? || !opened.pressed_keys()?.is_empty() {
-        return Ok(End::NotNeutral);
+/// Turns the error of a removed device into an ordinary disconnect.
+fn unplugged(error: io::Error) -> io::Result<End> {
+    match error.raw_os_error() {
+        Some(libc::ENODEV | libc::ENXIO) => Ok(End::Fault(Fault::Disconnected)),
+        _ => Err(error),
     }
+}
+
+/// Grabs the node with no key down in Android's view. Returns false, ungrabbed, if an
+/// allowed key is held or presses keep landing in the transition.
+fn take_over(opened: &Opened, blocked: &[LinuxKey]) -> io::Result<bool> {
+    for _ in 0..GRAB_ATTEMPTS {
+        let held = opened.pressed_keys()?;
+        if held.iter().any(|key| !blocked.contains(key)) {
+            return Ok(false);
+        }
+        if !held.is_empty() {
+            // Another program's grab must be reported before this writes to the node.
+            opened.grab(true)?;
+            opened.grab(false)?;
+            opened.release_keys(&held)?;
+        }
+        opened.grab(true)?;
+        let settled = settled(opened);
+        if !matches!(settled, Ok(true)) {
+            opened.grab(false)?;
+        }
+        if settled? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Discards records queued around the grab. A press among them may have reached
+/// Android without its release, so it does not count as settled.
+fn settled(opened: &Opened) -> io::Result<bool> {
     let mut source = NativeSource::physical(opened);
-    let mut sink = ProxySink(proxy.file(), Counts::default());
-    let end = pump(
-        opened,
-        proxy,
-        engine,
-        limits,
-        stop,
-        &mut source,
-        &mut sink,
-        progress,
-    );
-    tally.read = source.counts;
-    tally.forwarded = sink.1;
-    end
+    let mut buffer = [Event::default(); BATCH];
+    let mut settled = true;
+    loop {
+        match source.read_events(&mut buffer) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(count) => {
+                settled &= !buffer[..count].iter().any(|event| {
+                    (event.kind == EV_KEY && event.value == 1)
+                        || (event.kind, event.code) == (EV_SYN, SYN_DROPPED)
+                })
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                return Ok(settled && opened.pressed_keys()?.is_empty());
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -249,11 +299,12 @@ fn pump(
     opened: &Opened,
     proxy: &Proxy,
     engine: &mut Engine,
+    blocked: &[LinuxKey],
     limits: Limits,
     stop: &AtomicBool,
     source: &mut NativeSource<'_>,
     sink: &mut ProxySink<'_>,
-    progress: &mut impl FnMut(u64) -> bool,
+    progress: &mut impl FnMut(u64, &Counts) -> bool,
 ) -> io::Result<End> {
     let end_at = limits.session.map(|session| Instant::now() + session);
     let mut counter = 0u64;
@@ -270,10 +321,13 @@ fn pump(
             Err(fault) => return Ok(End::Fault(fault)),
         };
         counter += 1;
-        if progress(counter)
+        if progress(counter, &source.counts)
             && activity == Activity::WaitInput
             && engine.is_neutral()
-            && opened.pressed_keys()?.is_empty()
+            && opened
+                .pressed_keys()?
+                .iter()
+                .all(|key| blocked.contains(key))
         {
             return Ok(End::Stopped);
         }
@@ -306,22 +360,6 @@ fn pump(
             if result < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                 return Err(io::Error::last_os_error());
             }
-        }
-    }
-}
-
-/// Discards records queued before the grab. They already reached Android.
-fn drain_had_keys(opened: &Opened) -> io::Result<bool> {
-    let mut source = NativeSource::physical(opened);
-    let mut buffer = [Event::default(); BATCH];
-    let mut keys = false;
-    loop {
-        match source.read_events(&mut buffer) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(count) => keys |= buffer[..count].iter().any(|event| event.kind == EV_KEY),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(keys),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
         }
     }
 }

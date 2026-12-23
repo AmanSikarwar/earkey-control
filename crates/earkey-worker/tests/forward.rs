@@ -3,7 +3,7 @@
 //! Run in the documented container with `--device /dev/uinput`; never on the phone.
 
 use earkey_engine::Event;
-use earkey_policy::identity::{Evidence, LinuxKey, NodeInstance};
+use earkey_policy::identity::{Evidence, Group, LinuxKey, NodeInstance};
 use earkey_worker::device::Opened;
 use earkey_worker::forward::{End, Limits, Tally, emit, run};
 use earkey_worker::inventory::Observation;
@@ -168,7 +168,7 @@ fn passthrough_forwards_exactly_and_grab_hides_the_source() {
                 LIMITS,
                 &stop,
                 &mut tally,
-                |c| {
+                |c, _| {
                     counter.store(c, Ordering::SeqCst);
                     false
                 },
@@ -239,7 +239,7 @@ fn stop_during_a_held_key_releases_it_on_the_proxy() {
                 LIMITS,
                 &stop,
                 &mut tally,
-                |_| false,
+                |_, _| false,
             )
         });
         thread::sleep(Duration::from_millis(200));
@@ -285,7 +285,7 @@ fn a_key_held_at_grab_time_abandons_the_session() {
             LIMITS,
             &stop,
             &mut Tally::default(),
-            |_| panic!("a refused grab transition must not report forwarding progress")
+            |_, _| panic!("a refused grab transition must not report forwarding progress")
         )
         .unwrap(),
         End::NotNeutral
@@ -327,7 +327,7 @@ fn a_removed_source_reports_its_fault_after_releasing_held_keys() {
                 LIMITS,
                 &stop,
                 &mut Tally::default(),
-                |_| false,
+                |_, _| false,
             )
         });
         thread::sleep(Duration::from_millis(200));
@@ -369,11 +369,11 @@ fn blocked_groups_are_read_but_not_forwarded() {
                 &opened,
                 &proxy,
                 EVIDENCE,
-                &[earkey_policy::identity::Group::Center],
+                &[Group::Center],
                 LIMITS,
                 &stop,
                 &mut tally,
-                |_| false,
+                |_, _| false,
             )
         });
         thread::sleep(Duration::from_millis(200));
@@ -428,7 +428,133 @@ fn a_session_limit_ends_an_idle_session() {
         },
         &AtomicBool::new(false),
         &mut Tally::default(),
-        |_| false,
+        |_, _| false,
     );
     assert_eq!(end.unwrap(), End::SessionLimit);
+}
+
+#[test]
+#[ignore = "needs /dev/uinput and CAP_MKNOD; see docs/build.md"]
+fn a_shorted_blocked_key_is_released_for_android_and_then_hidden() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dev = Dev::new();
+    let source = Proxy::create(Path::new("/dev"), INPUT_ID, &KEYS).unwrap();
+    let proxy = Proxy::create(Path::new("/dev"), INPUT_ID, &KEYS).unwrap();
+    let (source_event, source_path) = dev.node(&source);
+    let (_, proxy_path) = dev.node(&proxy);
+    let mut android = reader(&source_path);
+    let mut output = reader(&proxy_path);
+    emit(&source, &press(1)).unwrap();
+    let opened = Opened::open(&dev.0, &observation(&source_event, &source_path)).unwrap();
+    let handoff = AtomicBool::new(false);
+    let mut tally = Tally::default();
+    let end = thread::scope(|scope| {
+        let session = scope.spawn(|| {
+            run(
+                &opened,
+                &proxy,
+                EVIDENCE,
+                &[Group::Center],
+                LIMITS,
+                &AtomicBool::new(false),
+                &mut tally,
+                |_, _| handoff.load(Ordering::SeqCst),
+            )
+        });
+        assert_eq!(
+            read_records(&mut android, 5, Duration::from_secs(2)),
+            [
+                (4, 4, CENTER_SCAN),
+                (1, 0xa4, 1),
+                (0, 0, 0),
+                (1, 0xa4, 0),
+                (0, 0, 0)
+            ],
+            "Android must see the shorted key released"
+        );
+        thread::sleep(Duration::from_millis(100));
+        emit(&source, &press(1)).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        handoff.store(true, Ordering::SeqCst);
+        session.join().unwrap()
+    });
+    assert_eq!(
+        end.unwrap(),
+        End::Stopped,
+        "a held blocked key must not delay a handoff"
+    );
+    assert_eq!(tally.read.presses(LinuxKey(0xa4)), 1);
+    assert_eq!(tally.forwarded.summary(), "none");
+    assert!(read_records(&mut output, 1, Duration::from_millis(100)).is_empty());
+    assert!(read_records(&mut android, 1, Duration::from_millis(100)).is_empty());
+}
+
+#[test]
+#[ignore = "needs /dev/uinput and CAP_MKNOD; see docs/build.md"]
+fn a_storm_of_blocked_presses_neither_leaks_nor_faults() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dev = Dev::new();
+    let source = Proxy::create(Path::new("/dev"), INPUT_ID, &KEYS).unwrap();
+    let proxy = Proxy::create(Path::new("/dev"), INPUT_ID, &KEYS).unwrap();
+    let (source_event, source_path) = dev.node(&source);
+    let (_, proxy_path) = dev.node(&proxy);
+    let mut android = reader(&source_path);
+    let mut output = reader(&proxy_path);
+    let opened = Opened::open(&dev.0, &observation(&source_event, &source_path)).unwrap();
+    let (stop, calm) = (AtomicBool::new(false), AtomicBool::new(false));
+    let progress = AtomicU64::new(0);
+    let mut tally = Tally::default();
+    let end = thread::scope(|scope| {
+        scope.spawn(|| {
+            let burst: Vec<Event> = (0..500)
+                .flat_map(|_| [press(1), press(0)].concat())
+                .collect();
+            while !calm.load(Ordering::SeqCst) {
+                emit(&source, &press(1)).unwrap();
+                thread::sleep(Duration::from_micros(300));
+                emit(&source, &press(0)).unwrap();
+                thread::sleep(Duration::from_micros(300));
+                if progress.load(Ordering::SeqCst) > 0 {
+                    emit(&source, &burst).unwrap();
+                }
+            }
+        });
+        let session = scope.spawn(|| {
+            run(
+                &opened,
+                &proxy,
+                EVIDENCE,
+                &[Group::Center],
+                LIMITS,
+                &stop,
+                &mut tally,
+                |step, _| {
+                    progress.store(step, Ordering::SeqCst);
+                    false
+                },
+            )
+        });
+        thread::sleep(Duration::from_secs(1));
+        let mut down = false;
+        for (kind, code, value) in
+            read_records(&mut android, usize::MAX, Duration::from_millis(200))
+        {
+            if kind == 1 {
+                assert_eq!(code, 0xa4);
+                down = value != 0;
+            }
+        }
+        calm.store(true, Ordering::SeqCst);
+        stop.store(true, Ordering::SeqCst);
+        assert!(!down, "Android was left with a key held down");
+        session.join().unwrap()
+    });
+    assert_eq!(end.unwrap(), End::Stopped);
+    assert!(tally.read.presses(LinuxKey(0xa4)) > 100);
+    assert_eq!(tally.forwarded.summary(), "none");
+    assert!(read_records(&mut output, 1, Duration::from_millis(100)).is_empty());
 }

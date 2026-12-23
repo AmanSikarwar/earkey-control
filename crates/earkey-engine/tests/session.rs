@@ -429,13 +429,8 @@ fn fatal_write_and_disconnect_stop_without_replaying() {
 #[test]
 fn malformed_frame_never_writes_a_valid_prefix() {
     for frame in [
-        vec![key(CENTER, 1), key(CENTER, 1), sync(0)],
-        vec![key(CENTER, 1), key(UP, 2), sync(0)],
-        vec![key(CENTER, 1), key(UP, 0), sync(0)],
         vec![key(CENTER, 1), key(UP, 3), sync(0)],
         vec![key(CENTER, 1), key(116, 1), sync(0)],
-        vec![key(CENTER, 1), scan(0xc00e9), sync(0)],
-        vec![key(CENTER, 1), scan(0xc00e9), scan(0xc00ea), sync(0)],
         vec![key(CENTER, 1), scan(0xc00ea), key(UP, 1), sync(0)],
         vec![
             key(CENTER, 1),
@@ -456,6 +451,88 @@ fn malformed_frame_never_writes_a_valid_prefix() {
         assert!(output.events.is_empty());
         assert!(session.possibly_forwarded_keys().next().is_none());
     }
+}
+
+#[test]
+fn halves_of_flushed_pairs_are_ignored() {
+    let mut session = engine(&[]);
+    let mut input = Input::with_events([
+        key(UP, 0),
+        sync(0),
+        key(UP, 2),
+        sync(0),
+        scan(0xc00e9),
+        sync(0),
+        scan(0xc00ea),
+        scan(0xc00e9),
+        key(UP, 1),
+        sync(0),
+        key(UP, 1),
+        sync(0),
+        key(UP, 0),
+        sync(0),
+    ]);
+    let mut output = Output::default();
+    assert_eq!(
+        drain(&mut session, &mut input, &mut output, Instant::now()),
+        Ok(Activity::WaitInput)
+    );
+    assert_eq!(
+        output.events,
+        [scan(0xc00e9), key(UP, 1), sync(0), key(UP, 0), sync(0)]
+    );
+    assert!(session.is_neutral());
+}
+
+#[test]
+fn a_drop_with_nothing_forwarded_resumes_from_the_snapshot() {
+    let now = Instant::now();
+    let dropped = Event {
+        kind: 0,
+        code: 3,
+        ..Event::default()
+    };
+    let mut session = engine(&[Group::Center]);
+    let mut input = Input::with_events([
+        key(CENTER, 1),
+        sync(0),
+        key(UP, 1),
+        dropped,
+        key(CENTER, 0),
+        sync(0),
+        key(UP, 0),
+        sync(0),
+    ]);
+    input.pressed = vec![LinuxKey(CENTER), LinuxKey(DOWN)];
+    let mut output = Output::default();
+    assert_eq!(
+        drain(&mut session, &mut input, &mut output, now),
+        Ok(Activity::WaitInput)
+    );
+    assert_eq!(input.queries, 1);
+    assert!(output.events.is_empty());
+    assert!(session.is_neutral(), "a held blocked key is not a handoff");
+    input.events.extend([
+        key(DOWN, 0),
+        sync(0),
+        key(UP, 1),
+        sync(0),
+        key(CENTER, 0),
+        sync(0),
+        key(CENTER, 1),
+        sync(0),
+        key(UP, 0),
+        sync(0),
+    ]);
+    assert_eq!(
+        drain(&mut session, &mut input, &mut output, now),
+        Ok(Activity::WaitInput)
+    );
+    assert_eq!(
+        output.events,
+        [key(UP, 1), sync(0), key(UP, 0), sync(0)],
+        "only the complete allowed press reaches Android"
+    );
 }
 
 #[test]

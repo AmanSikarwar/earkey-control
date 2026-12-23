@@ -218,3 +218,19 @@ Alpha.8 removes the 15-minute limit from live sessions and includes the alpha.7 
 The packaging host had Node 26.15.1, npm 11.21.3 and Python 3.14.6 instead of the recorded Node 26.13.0, npm 11.20.0 and Python 3.15.2. Rebuilding alpha.7 with them reproduced its recorded ZIP digest. Module tests (8), preflight tests (16 and 23), WebUI tests (5) and the macOS Rust workspace (74) pass.
 
 Not installed on the phone. The phone run still has to show one active session lasting longer than 15 minutes.
+
+### Alpha.8 install and long session (23 December 2026)
+
+Authorized run on a combination without a measured profile: ROM `PixelOS_sweet-17.0-20261208-1732` (build ID `CP2A.260605.016`, incremental `1796751174`, API 37). `/proc/version` reports `4.14.357-reforge-g8ad4a0adf65f`, while `uname -r` in a shell reports `4.14.357-openela-VantomKernel`. `Generic.kl` still has the measured digest `4d28d904…f773`. A logger on the phone sampled the worker and supervisor status, the proxy's input device and the worker PID about once a second. It read no input events.
+
+| Step | Result |
+| --- | --- |
+| Before | Alpha.6 was installed with Block all enabled at generation 66, but the restart latch was set, so nothing was blocked. The latch was saved on 21 December at 11:51 |
+| Update | Staged alpha.8 over alpha.6 with the pinned ZIP and worker digests; `versionCode=8` after reboot; enforcing. The policy and enrollment hashes were unchanged, and the latch stayed set |
+| Clear the latch | `clear-latch` saved generation 67. The daemon started the worker, which reported `waiting_accessory` with `failures=0` |
+| Long session | Plugged in at 16:01:47, the worker reported `active:generation=67:blocked=Center,VolumeUp,VolumeDown` until 16:49:47, 48 minutes later. Every sample showed the same proxy (`input11`/`event10`) and worker process, with `failures=0`. The worker then returned to `waiting_accessory` |
+| Buttons | The maintainer confirmed that no earphone button acted before or after the old 15-minute reset point |
+
+This confirms the session limit fix in one session on one phone. The phone's own volume keys, calls, the microphone, held keys, boot with the earphones connected and rescue were not checked on this combination.
+
+The cause of the 21 December latch is unknown, because the logs from that time were gone. `worker.status` was last written as `stopped` about one second before the latch was saved, which fits a stop requested by the supervisor but does not prove which fault caused it. The supervisor's failure count is reset only when the latch is cleared, so three separate faults within one daemon run set the latch however far apart they are. Alpha.8 still behaves this way. The module remains installed with Block all.

@@ -1,0 +1,36 @@
+name: It works / it does not work
+description: Tell us how EarKey behaves with your phone and earphones
+title: "[Report] "
+body:
+  - type: dropdown
+    id: result
+    attributes:
+      label: Does EarKey block the unwanted button presses?
+      options:
+        - "Yes"
+        - "Partly"
+        - "No"
+        - "It refused my earphones"
+        - "It did not install or start"
+    validations:
+      required: true
+  - type: input
+    id: earphones
+    attributes:
+      label: Earphones
+      description: Brand, model, and whether they use Type-C or the 3.5 mm jack.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened
+      description: For example, which buttons press themselves, and whether sound, the microphone and the phone's own buttons still work.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: On EarKey's page, choose Create report. Without the page, run `/data/adb/modules/earkey_control/bin/earkey-worker report` as root. Read it before you paste it, because issues are public.
+      render: text

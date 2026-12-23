@@ -178,7 +178,7 @@ enum Transport {
     Jack,
 }
 
-const BUS_USB: u16 = 3;
+pub const BUS_USB: u16 = 3;
 const MAX_NAME: usize = 256;
 
 impl Transport {

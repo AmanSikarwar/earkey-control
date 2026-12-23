@@ -8,8 +8,8 @@ fn main() -> ExitCode {
     let command = match args.as_slice() {
         [command @ ("run" | "daemon")] => Command::Service(command),
         [
-            command @ ("status" | "enable" | "disable" | "pause" | "resume" | "disable-next-boot"
-            | "enable-next-boot" | "clear-latch"),
+            command @ ("status" | "report" | "enable" | "disable" | "pause" | "resume"
+            | "disable-next-boot" | "enable-next-boot" | "clear-latch"),
         ] => Command::Control(command, None, None),
         ["enroll", kind @ ("usb" | "jack")] => Command::Control("enroll", Some(kind), None),
         ["apply", selection] => Command::Control("apply", Some(selection), None),
@@ -29,7 +29,7 @@ enum Command<'a> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: earkey-worker enroll <usb|jack> | status | apply <selection> [enable|disable] | enable | disable | pause | resume\n       \
+        "usage: earkey-worker enroll <usb|jack> | status | report | apply <selection> [enable|disable] | enable | disable | pause | resume\n       \
          earkey-worker disable-next-boot | enable-next-boot | clear-latch | daemon | run\n\
          selection: block-all, passthrough, or a comma list of center, volume-up, volume-down, tracks, assistant, call, other"
     );
@@ -178,6 +178,22 @@ fn control(name: &str, selection: Option<&str>, enable: Option<bool>) -> ExitCod
         match name {
             "status" => {
                 for (key, value) in control::status(&store) {
+                    println!("{key}={value}");
+                }
+                return ExitCode::SUCCESS;
+            }
+            "report" => {
+                let property = |name: &str| {
+                    let output = std::process::Command::new("/system/bin/getprop")
+                        .arg(name)
+                        .output();
+                    String::from_utf8(output.ok()?.stdout)
+                        .ok()
+                        .map(|value| value.trim().to_owned())
+                };
+                for (key, value) in
+                    earkey_worker::report::lines(&store, std::path::Path::new("/"), property)
+                {
                     println!("{key}={value}");
                 }
                 return ExitCode::SUCCESS;

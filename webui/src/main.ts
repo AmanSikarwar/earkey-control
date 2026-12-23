@@ -1,4 +1,5 @@
 import {
+  accessories,
   type GroupName,
   type Operation,
   type Status,
@@ -38,6 +39,7 @@ function announce(text: string, ok: boolean) {
   const message = $("message");
   message.textContent = text;
   message.dataset.ok = String(ok);
+  message.scrollIntoView({ block: "nearest" });
 }
 
 function run(operation: string, line: string) {
@@ -48,7 +50,7 @@ function run(operation: string, line: string) {
       requestedGeneration = outcome.generation;
       announce(requestedGeneration
         ? `Settings ${requestedGeneration} saved. Check the active settings below.`
-        : "Earphones enrolled. Choose which controls to block.", true);
+        : "Earphones added. Choose what to block, then press Save.", true);
       dirty = false;
     } else {
       announce(`Failed: ${outcome.text}`, false);
@@ -57,6 +59,17 @@ function run(operation: string, line: string) {
     announce(`Failed: ${String(error)}`, false);
   }
   refresh();
+}
+
+function createReport() {
+  const text = $<HTMLTextAreaElement>("report-text");
+  try {
+    text.value = exec(command("report"));
+  } catch (error) {
+    text.value = String(error);
+  }
+  $("report-result").hidden = false;
+  $("report-copied").textContent = "";
 }
 
 function refresh() {
@@ -128,6 +141,9 @@ function render() {
   const usable = !!s && first(s, "enrollments") !== "0" && controls(s).length > 0;
   $("settings").hidden = !usable;
   $("recovery").hidden = !s;
+  $("earphones").hidden = !s;
+  $("report").hidden = !s;
+  if (!s) $("blocked-presses").hidden = true;
   const pause = $<HTMLButtonElement>("pause");
   pause.disabled = !s;
   if (!s) return;
@@ -143,12 +159,17 @@ function render() {
   boot.disabled = bootOff && releasing;
   $<HTMLButtonElement>("latch").hidden = first(s, "restart_latch") !== "true";
 
-  $("profile").textContent = s.get("accessory")?.join(", ") ?? "none";
+  $("accessories").replaceChildren(...accessories(s).map((text) => {
+    const item = document.createElement("li");
+    item.textContent = text;
+    return item;
+  }));
   $("requested-generation").textContent = requestedGeneration ?? "none";
   $("saved-generation").textContent = first(s, "saved_generation") ?? "none";
   const active = activeGeneration(s);
   $("active-generation").textContent = active === "0" ? "none reported" : active;
-  $("blocked-presses").textContent = blockedPresses(s);
+  $("blocked-presses").textContent = `Presses blocked since connecting: ${blockedPresses(s)}.`;
+  $("blocked-presses").hidden = active === "0";
   $("failures").textContent = supervisor(s, "failures") ?? "unknown";
   $("last-fault").textContent = lastFailure(s);
 
@@ -175,6 +196,15 @@ function init() {
       ? "enable-next-boot"
       : "disable-next-boot";
     run(op, command(op));
+  });
+  $("enroll-usb").addEventListener("click", () => run("enroll usb", command("enroll usb")));
+  $("enroll-jack").addEventListener("click", () => run("enroll jack", command("enroll jack")));
+  $("report-create").addEventListener("click", createReport);
+  $("report-copy").addEventListener("click", () => {
+    $<HTMLTextAreaElement>("report-text").select();
+    $("report-copied").textContent = document.execCommand("copy")
+      ? "Copied."
+      : "Copying is not available here. Select the text and copy it.";
   });
   $("latch").addEventListener("click", () => run("clear-latch", command("clear-latch")));
   $("settings").addEventListener("change", () => {

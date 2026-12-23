@@ -19,6 +19,7 @@
       <p class="state-line">State: <strong id="state" data-state="Discovering">Discovering</strong></p>
       <p id="reason">Reading status…</p>
     </div>
+    <p id="blocked-presses" hidden></p>
     <button type="button" id="action" hidden></button>
     <p id="message" role="status" aria-live="polite"></p>
   </section>
@@ -27,6 +28,14 @@
     <h2 id="pause-heading">Pause</h2>
     <p id="pause-description">Pause requests immediate release of the earphone buttons. Resume restores your saved settings.</p>
     <button type="button" id="pause" class="primary" aria-describedby="pause-description">Pause now</button>
+  </section>
+
+  <section id="earphones" aria-labelledby="earphones-heading" hidden>
+    <h2 id="earphones-heading">Earphones</h2>
+    <ul id="accessories"></ul>
+    <p>Connect Type-C earphones before you add them. The 3.5 mm setting applies to anything plugged into that jack.</p>
+    <button type="button" id="enroll-usb">Add Type-C earphones</button>
+    <button type="button" id="enroll-jack">Add 3.5 mm jack</button>
   </section>
 
   <form id="settings" hidden>
@@ -43,7 +52,7 @@
     <p id="all-effects" hidden></p>
     <fieldset id="custom" hidden>
       <legend>Controls to block</legend>
-      <p>Only controls measured on your earphones are listed. One control can have several effects; blocking it blocks all of them.</p>
+      <p>Only controls your earphones have are listed. One control can have several effects; blocking it blocks all of them.</p>
       <ul id="groups"></ul>
     </fieldset>
     <p>Changes wait for held buttons to be released. Check Active settings to see when a saved change takes effect.</p>
@@ -56,15 +65,25 @@
     <button type="button" id="latch" hidden>Clear failure stop</button>
     <h3>Details</h3>
     <dl>
-      <dt>Enrolled profile</dt><dd id="profile"></dd>
       <dt>Last request</dt><dd id="requested-generation"></dd>
       <dt>Saved settings</dt><dd id="saved-generation"></dd>
       <dt>Active settings</dt><dd id="active-generation"></dd>
-      <dt>Blocked presses</dt><dd id="blocked-presses"></dd>
       <dt>Service failures</dt><dd id="failures"></dd>
       <dt>Last failure</dt><dd id="last-fault"></dd>
     </dl>
     <button type="button" id="refresh">Refresh</button>
+  </section>
+
+  <section id="report" aria-labelledby="report-heading" hidden>
+    <h2 id="report-heading">Tell us how it works</h2>
+    <p>Create a report, read it, and paste it into an issue at github.com/AmanSikarwar/earkey-control. It describes your phone, its wired earphone inputs and EarKey's state. It has no serial numbers and no record of what you pressed. Nothing is sent for you.</p>
+    <button type="button" id="report-create">Create report</button>
+    <div id="report-result" hidden>
+      <label for="report-text">Report</label>
+      <textarea id="report-text" rows="12" readonly spellcheck="false"></textarea>
+      <button type="button" id="report-copy">Copy</button>
+      <p id="report-copied" role="status"></p>
+    </div>
   </section>
 </main>
 </body>

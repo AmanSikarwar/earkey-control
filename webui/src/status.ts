@@ -3,6 +3,8 @@ export const WORKER = "/data/adb/modules/earkey_control/bin/earkey-worker";
 export const OPERATIONS = [
   "status",
   "enroll usb",
+  "enroll jack",
+  "report",
   "enable",
   "disable",
   "pause",
@@ -95,6 +97,38 @@ export function lastFailure(status: Status): string {
   return `${fault}${when} (worker: ${field("worker_state") ?? "none"})`;
 }
 
+export interface Input {
+  name: string;
+  state: string;
+}
+
+/** The name in an enrollment ID, with how the earphones connect. */
+export function accessoryName(id: string): string {
+  const usb = id.match(/^usb:(?:[^:]*:){5}(.+)$/)?.[1];
+  const jack = id.match(/^jack:(?:[^:]*:){3}(.+)$/)?.[1];
+  return usb ? `${usb} (Type-C)` : jack ? `${jack} (3.5 mm)` : id;
+}
+
+/** What each enrolled input is doing; the worker lists them only when there are several. */
+export function inputs(status: Status): Input[] {
+  return (status.get("worker") ?? []).flatMap((line) => {
+    const match = line.match(/^input=([^|]*)\|(.+)$/);
+    return match ? [{ state: match[1], name: accessoryName(match[2]) }] : [];
+  });
+}
+
+/** One line per enrolled accessory, with its state when the service reports it. */
+export function accessories(status: Status): string[] {
+  const running = supervisor(status, "phase") === "Running";
+  const known = running ? inputs(status) : [];
+  return (status.get("accessory") ?? []).map((id) => {
+    const name = accessoryName(id);
+    const input = known.find((entry) => entry.name === name);
+    if (!input) return name;
+    return `${name}: ${input.state === "active" ? "Blocking." : waiting(input.state).reason}`;
+  });
+}
+
 /** Presses hidden from Android since the earphones connected, as `Center 3, Volume Up 0`. */
 export function blockedPresses(status: Status): string {
   const counts = activeReport(status) && runtime(status, "worker", "blocked_presses");
@@ -156,7 +190,17 @@ export function label(name: GroupName): string {
 }
 
 /** One user-facing state with a reason and, when one exists, the recovery operation. */
+/** The state to show, with a reminder while newly added earphones are not in the saved settings. */
 export function describe(status: Status | null): Description {
+  const description = describeSaved(status);
+  const count = (key: string) => Number((status && first(status, key)) ?? 0);
+  const unsaved = count("profiles") > 0 && count("enrollments") > count("profiles");
+  return unsaved
+    ? { ...description, reason: `${description.reason} Press Save to include the earphones you added.` }
+    : description;
+}
+
+function describeSaved(status: Status | null): Description {
   if (!status) {
     return { state: "Unsupported", reason: "Open this page from your root manager." };
   }
@@ -171,9 +215,7 @@ export function describe(status: Status | null): Description {
   if (first(status, "enrollments") === "0") {
     return {
       state: "Inactive",
-      reason: "No earphones are enrolled. Connect them, then enroll.",
-      action: "enroll usb",
-      actionLabel: "Enroll connected earphones",
+      reason: "Connect your earphones, then add them below.",
     };
   }
   if (first(status, "restart_latch") === "true") {
@@ -205,7 +247,12 @@ export function describe(status: Status | null): Description {
     const names = blocked.map((g) => (GROUP_FROM_STATUS[g] ? label(GROUP_FROM_STATUS[g]) : g));
     const saved = first(status, "saved_generation");
     const pending = saved && saved !== active[1] ? ` Saved settings ${saved} are pending.` : "";
-    return { state: "Active", reason: `Blocking ${names.join(", ")}.${pending}` };
+    const problems = inputs(status)
+      .filter((input) => input.state !== "active")
+      .map((input) => ({ name: input.name, ...waiting(input.state) }))
+      .filter((input) => input.state === "Unsupported" || input.state === "Fault")
+      .map((input) => ` ${input.name}: ${input.reason}`);
+    return { state: "Active", reason: `Blocking ${names.join(", ")}.${pending}${problems.join("")}` };
   }
   if (savedGroups(status).length === 0) {
     return { state: "Inactive", reason: "Choose the controls to block, then save your settings." };
@@ -219,7 +266,11 @@ export function describe(status: Status | null): Description {
   if (phase !== "Running") {
     return { state: "Discovering", reason: "Waiting for the background service." };
   }
-  const state = workerState(status) ?? "";
+  return waiting(workerState(status) ?? "");
+}
+
+/** Why an input is not being blocked at the moment. */
+function waiting(state: string): Description {
   switch (state) {
     case "needs_block_all":
       return {
@@ -228,7 +279,7 @@ export function describe(status: Status | null): Description {
       };
     case "waiting_accessory":
     case "disconnected":
-      return { state: "Waiting for earphones", reason: "Connect the enrolled earphones." };
+      return { state: "Waiting for earphones", reason: "Not connected." };
     case "not_neutral":
       return { state: "Discovering", reason: "Release the earphone buttons you allow." };
     case "grab_conflict":
@@ -240,6 +291,10 @@ export function describe(status: Status | null): Description {
     case "resync":
     case "stopped":
       return { state: "Discovering", reason: "Applying the saved settings." };
+    case "refused:Ambiguous":
+      return { state: "Fault", reason: "Two identical earphones are connected. Disconnect one." };
+    case "refused:ChangedCapabilities":
+      return { state: "Fault", reason: "These earphones changed since you added them. Add them again." };
     default:
       return { state: "Fault", reason: `Worker reported: ${state}` };
   }
@@ -264,11 +319,35 @@ export function applyCommand(groups: readonly string[] | "block-all", enable: bo
   return `${WORKER} apply ${selection} ${enable ? "enable" : "disable"}`;
 }
 
+/** Explains a failed enrollment by the input that came closest to qualifying. */
+function refusal(jack: boolean, value: string): string {
+  if (value === "error:AmbiguousCandidates") {
+    return "Two identical earphones are connected. Disconnect one and try again.";
+  }
+  const reasons = value.match(/^error:NoCandidate\("(.*)"\)$/)?.[1].split(",");
+  if (!reasons) return value;
+  const found = (...names: string[]) => reasons.some((entry) => names.includes(entry.split("=")[1]));
+  const mixed = found("event_types", "misc", "properties", "name", "no_buttons", "other_keys");
+  if (jack) {
+    return mixed
+      ? "this phone reports the 3.5 mm buttons together with plug detection. Blocking them would break headset detection, so nothing was changed."
+      : "this phone has no separate input for 3.5 mm buttons, so EarKey cannot block them.";
+  }
+  if (mixed) {
+    return "these earphones mix their buttons with other controls. Blocking them could affect more than the buttons, so nothing was changed.";
+  }
+  if (found("no_audio")) return "a USB device is connected, but it has no audio. Connect your earphones.";
+  return "no Type-C earphones with buttons were found. If they are connected, they may be analog. Try Add 3.5 mm jack.";
+}
+
 /** A control reply acknowledges a save or enrollment. Activation comes from status. */
 export function result(operation: string, output: string): { ok: boolean; text: string; generation?: string } {
   const value = first(parse(output), operation.split(" ")[0]);
   if (value === undefined) return { ok: false, text: output.trim() || "No response." };
-  if (operation === "enroll usb") return { ok: /^ok:enrolled:.+$/.test(value), text: value };
+  if (operation.startsWith("enroll")) {
+    const ok = /^ok:enrolled:.+$/.test(value);
+    return { ok, text: ok ? value : refusal(operation === "enroll jack", value) };
+  }
   const generation = value.match(/^ok:saved_generation:([1-9]\d*)$/)?.[1];
   return generation ? { ok: true, text: value, generation } : { ok: false, text: value };
 }

@@ -101,6 +101,18 @@ fieldset {
 ul { list-style: none; margin: 0; padding: 0; }
 li { padding: 0.25rem 0; }
 
+textarea {
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--bg);
+  color: var(--fg);
+  font: 0.875rem/1.4 ui-monospace, monospace;
+}
+
+#accessories { overflow-wrap: anywhere; }
+
 .effects { margin: 0 0 0 2rem; color: var(--muted); }
 
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; }

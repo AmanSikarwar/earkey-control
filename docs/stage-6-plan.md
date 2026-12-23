@@ -210,3 +210,11 @@ The switch is not seamless: for about one 176 ms repeat cycle the earphones were
 ### Alpha.7 package (13 November 2026)
 
 Alpha.7 contains the `apply` fix: `apply <selection>` keeps the saved master switch, and `enable` or `disable` sets it. The WebUI always passes one of the two. Nothing else changed since alpha.6. Two clean builds from `5bc9571` produced identical 937,384-byte workers, SHA-256 `c42f7ae775d0321a2ca234662b0b25e5eff39f161e7f5cd80164c987fd4c4eed`. The NDK revision and the three tool hashes matched the pins. The ELF is an AArch64 PIE with `/system/bin/linker64`, the API 31 note, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 93 imports are in the API 31 stubs, and no host paths were found. The ZIP `earkey-control-0.1.0-alpha.7.zip` is 541,881 bytes, SHA-256 `37d631f63551e61de164da103a653901d77cffe5214a5bee7a8f67696acd0168`, with two byte-identical builds. Module tests (8) and WebUI tests (5) pass. Not installed on the phone.
+
+### Alpha.8 package (23 December 2026)
+
+Alpha.8 removes the 15-minute limit from live sessions and includes the alpha.7 `apply` fix. It replaces alpha.7, which was never installed. Two clean builds from `2865744` produced identical 937,576-byte workers, SHA-256 `d874b402e8ecaa5950785ef629063be956740ae523ca881b54089e7857d0b2b3`. The NDK revision and the three tool hashes matched the pins. The ELF is an AArch64 PIE with `/system/bin/linker64`, the API 31 note, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 93 imports are in the API 31 stubs, and no host paths were found. The ZIP `earkey-control-0.1.0-alpha.8.zip` is 541,984 bytes, SHA-256 `e1e21a2694bf1ef22b9ff6e8ae8bc4280f3943197515dad9b57f99836d4b43f4`, with two byte-identical builds from package commit `fe9efc5` and the same file list as alpha.7.
+
+The packaging host had Node 26.15.1, npm 11.21.3 and Python 3.14.6 instead of the recorded Node 26.13.0, npm 11.20.0 and Python 3.15.2. Rebuilding alpha.7 with them reproduced its recorded ZIP digest. Module tests (8), preflight tests (16 and 23), WebUI tests (5) and the macOS Rust workspace (74) pass.
+
+Not installed on the phone. The phone run still has to show one active session lasting longer than 15 minutes.

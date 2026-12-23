@@ -251,15 +251,16 @@ The maintainer first reported that no button acted, then that the buttons on the
 
 ### 0.2.0-beta.1 package (23 December 2026)
 
-The beta contains decisions [0007](decisions/0007-shorted-and-noisy-buttons.md) to [0010](decisions/0010-public-beta.md). Three packages with this version were built, and none was published:
+The beta contains decisions [0007](decisions/0007-shorted-and-noisy-buttons.md) to [0010](decisions/0010-public-beta.md). Four packages with this version were built, and none was published:
 
 | Worker commit | ZIP SHA-256 | Fate |
 | --- | --- | --- |
 | `83b8ab3` | `0038c1a7…3e31` | Never installed. Suspend could make a healthy worker look stalled |
 | `dc1f19d` | `939d76bd1a16b76100a2d79639bfd9868c1bdb925835c7968d7df45638d4a616` | Installed for the run below. Records a false failure at reboot |
-| `f11b4be` | `985dd9265f609b503964d0701e0be5f73ff939ea413f415f00a83db218b037ef` | Current candidate. Installed, see below |
+| `f11b4be` | `985dd9265f609b503964d0701e0be5f73ff939ea413f415f00a83db218b037ef` | Installed, see below. Still records a false failure at reboot |
+| `9098e44` | `4b500486c665103d4c239d3f8e807d70f680c9b9bdfe7a05d8e7a87fb639fba7` | Current candidate. Not installed |
 
-Two clean builds from `f11b4be` produced identical 883,216-byte workers, SHA-256 `c7e226712c48c2e69a039b4629780d1d18d9eeb315d8ccd5e8b41d6710c122b4`. The ELF is an AArch64 PIE with `/system/bin/linker64`, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 92 imports are in the API 31 stubs, and no host paths were found. The ZIP `earkey-control-0.2.0-beta.1.zip` is 475,414 bytes, with two byte-identical builds from package commit `b924c53`. The packaging host had Node 26.15.1, npm 11.21.3 and Python 3.14.6.
+Two clean builds from `9098e44` produced identical 883,856-byte workers, SHA-256 `c57be204167bb314f434f3cc861e79709163d6bc60b16d4df67afa6de9d5269b`. The ELF is an AArch64 PIE with `/system/bin/linker64`, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 92 imports are in the API 31 stubs, and no host paths were found. The ZIP `earkey-control-0.2.0-beta.1.zip` is 475,452 bytes, with two byte-identical builds from package commit `781360f`. The packaging host had Node 26.15.1, npm 11.21.3 and Python 3.14.6.
 
 ### 0.2.0-beta.1 install (23 December 2026)
 
@@ -269,7 +270,7 @@ Authorized run with the `dc1f19d` package on ROM `PixelOS_sweet-17.0-20261208-17
 | --- | --- |
 | Before | Alpha.9 had recorded one `ProgressStalled` failure at 21:14:45 while the phone was dozing with no earphones connected. In the kernel log from later that evening, suspend froze all processes for up to 0.49 s at a time and for up to 88% of one second. The log no longer covered 21:14, so suspend is the likely cause, not a proven one |
 | Update | Installed over alpha.9 with the pinned ZIP and worker digests, then one reboot. Generation 69, Block all and the enrollment were kept, and the worker waited for the earphones with no failures |
-| Reboot record | Alpha.9 saved an `UnexpectedExit` failure one second after the reboot began, which overwrote the `ProgressStalled` record. The `f11b4be` worker stops cleanly when Android sets `sys.powerctl`. Not yet seen on the phone |
+| Reboot record | Alpha.9 saved an `UnexpectedExit` failure one second after the reboot began, which overwrote the `ProgressStalled` record. See the restart below |
 | Pause and settings format | Pause stopped the worker and wrote schema 2, with the schema 1 file kept as `policy.v1.json`. Resume restored Block all |
 | Report | Named the three jack inputs with their reasons, counted six other inputs, and contained no serial number |
 | Jack | `enroll jack` accepted the `Button Jack` input. After `apply block-all enable` it was active next to the waiting Type-C entry |
@@ -279,8 +280,14 @@ The simulated presses show that Android is cut off from the input while EarKey b
 
 The `f11b4be` package was then installed over the `dc1f19d` build with one more reboot, again with the pinned ZIP and worker digests. The four settings files were byte-identical afterwards. The jack was active at generation 78 when read 36 seconds after the kernel started, with no failures. The simulated press test gave the same result: 0 of 10 events while blocking, 10 of 10 while paused, and 0 of 10 after resume.
 
-Still open on this package:
+The maintainer then unplugged the phone, restarted it from the power menu and used it normally:
 
-- **Shutdown fix.** The `dc1f19d` build handled this reboot and again saved a false `UnexpectedExit`, so it happened on both observed reboots. The next restart is the first one that `f11b4be` handles.
-- **Suspend fix.** The phone was charging and never suspended. The charger driver held the only active kernel wakeup source.
-- **The phone's own volume and power keys**, calls, the microphone and Type-C earphones were not checked.
+| Check | Result |
+| --- | --- |
+| Phone's own keys | The maintainer reported that volume up, volume down and power all worked while the jack was being blocked |
+| Suspend | 159 completed suspends in the first 7.6 minutes after the kernel started, with no failure. Freezes again reached 0.49 s and 88% of one second. Alpha.9 had one failure in 74 minutes, so this supports the fix without proving it |
+| Shutdown | **Failed.** `f11b4be` handled this restart and still saved `UnexpectedExit`. The `sys.powerctl` check alone does not help, because the worker is ended before the supervisor sees the shutdown. Which process ends it is unknown |
+
+The `9098e44` worker keeps a failure record until the restart 5 seconds later and drops it if the phone is shutting down by then. A host test covers that rule. It has not run on the phone.
+
+Still open: the shutdown fix, a longer suspend run, calls, the microphone, and Type-C earphones.

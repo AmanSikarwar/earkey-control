@@ -82,32 +82,28 @@ fn run(command: Command<'_>) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let mut pending = None;
         // SAFETY: This process reaps children only through the adapter.
         let result = unsafe {
             earkey_worker::session::daemon(
                 exe,
                 vec!["run".into()],
                 earkey_worker::session::LIMITS,
-                || {
-                    let mut gate = earkey_supervisor::store::read_gate(&store)?;
-                    gate.paused |= shutting_down();
-                    Ok(gate)
-                },
+                || earkey_supervisor::store::read_gate(&store),
                 || earkey_supervisor::store::persist_latch(&store),
                 &STOP,
                 |status, failed| {
                     use earkey_policy::store::Runtime;
-                    use earkey_worker::session::{daemon_status, due_failure, failure_status};
-                    use std::sync::atomic::Ordering;
+                    use earkey_worker::session::{
+                        daemon_status, failure_status, stopped_from_outside,
+                    };
                     let _ = store.write_runtime(Runtime::Supervisor, &daemon_status(status));
                     if failed {
                         let worker = store.read_runtime(Runtime::Worker).ok().flatten();
+                        if stopped_from_outside(status, worker.as_deref()) {
+                            return;
+                        }
                         let now = std::time::SystemTime::now();
-                        pending = Some(failure_status(status, now, worker.as_deref()));
-                    }
-                    let closing = shutting_down() || STOP.load(Ordering::SeqCst);
-                    if let Some(text) = due_failure(&mut pending, status.phase, closing) {
+                        let text = failure_status(status, now, worker.as_deref());
                         let _ = store.write_runtime(Runtime::Failure, &text);
                     }
                 },
@@ -166,14 +162,6 @@ fn run(command: Command<'_>) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
-}
-
-/// Android sets this property once a shutdown or reboot begins.
-#[cfg(target_os = "android")]
-fn shutting_down() -> bool {
-    let mut value = [0; libc::PROP_VALUE_MAX as usize];
-    // SAFETY: The name is NUL-terminated and the buffer has the required size.
-    unsafe { libc::__system_property_get(c"sys.powerctl".as_ptr(), value.as_mut_ptr()) > 0 }
 }
 
 /// Runs one root control operation against the private store.

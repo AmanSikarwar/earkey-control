@@ -2,7 +2,7 @@
 
 use crate::forward;
 use earkey_supervisor::process::{Adapter, Host};
-use earkey_supervisor::{Gate, Limits, Phase, Supervisor};
+use earkey_supervisor::{Fault, Gate, Limits, Phase, Supervisor};
 use std::io;
 use std::path::PathBuf;
 use std::process::Command;
@@ -79,20 +79,20 @@ pub fn failure_status(
             .last_fault
             .map_or("none".into(), |fault| format!("{fault:?}")),
         status.failures,
-        worker
-            .and_then(|text| text.lines().find_map(|line| line.strip_prefix("state=")))
-            .unwrap_or("none"),
+        worker_state(worker).unwrap_or("none"),
     )
 }
 
-/// Takes a failure record once supervision continues after it. A shutdown can
-/// end the worker first, and its record is dropped.
-pub fn due_failure(pending: &mut Option<String>, phase: Phase, closing: bool) -> Option<String> {
-    if matches!(phase, Phase::Stopping { .. } | Phase::WaitingToRestart) {
-        return None;
-    }
-    let shutdown = closing && matches!(phase, Phase::Inactive(_));
-    pending.take().filter(|_| !shutdown)
+fn worker_state(status: Option<&str>) -> Option<&str> {
+    status?.lines().find_map(|line| line.strip_prefix("state="))
+}
+
+/// True when something other than the supervisor asked the worker to stop, as
+/// Android does at shutdown. A latch still needs its reason.
+pub fn stopped_from_outside(status: &earkey_supervisor::Status, worker: Option<&str>) -> bool {
+    status.last_fault == Some(Fault::UnexpectedExit)
+        && status.phase != Phase::Latched
+        && worker_state(worker) == Some("stopped")
 }
 
 /// Unbounded supervision for the module service.

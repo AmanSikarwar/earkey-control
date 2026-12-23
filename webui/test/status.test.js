@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeGeneration, applyCommand, blockedPresses, command, controls, describe, lastFailure, parse, result, savedGroups } from "../dist/status.js";
+import { accessories, activeGeneration, applyCommand, blockedPresses, command, controls, describe, lastFailure, parse, result, savedGroups } from "../dist/status.js";
 
 const W = "/data/adb/modules/earkey_control/bin/earkey-worker";
 const base = `enrollments=1
@@ -27,7 +27,7 @@ const edit = (text, key, value) => text.replace(new RegExp(`^${key}=.*$`, "m"), 
 test("status states, reasons and recovery actions", () => {
   assert.deepEqual(describe(null).state, "Unsupported");
   assert.deepEqual(describe(parse(base)), { state: "Active", reason: "Blocking Center." });
-  assert.equal(describe(parse("enrollments=0\n")).action, "enroll usb");
+  assert.match(describe(parse("enrollments=0\n")).reason, /add them below/);
   assert.equal(describe(parse("enrollments=1\npolicy=error:Io\n")).state, "Fault");
   assert.equal(describe(parse(edit(base, "restart_latch", "true"))).action, "clear-latch");
   const stopped = edit(base, "supervisor", "phase=Inactive(Paused)");
@@ -41,6 +41,21 @@ test("status states, reasons and recovery actions", () => {
   assert.equal(describe(parse(edit(base, "worker", "state=active:generation=4:blocked=none"))).state, "Ready");
   assert.equal(describe(parse(edit(base, "worker", "state=fault:Stalled"))).reason, "Worker reported: fault:Stalled");
   assert.equal(describe(parse(base.replace(/^supervisor=.*\n/gm, ""))).state, "Fault");
+});
+
+test("several earphones each show their own state", () => {
+  const jack = "jack:0000:0000:0000:Card: Button Jack";
+  const usb = "usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1";
+  const two = `${edit(base, "enrollments", "2").replace("profiles=1", "profiles=2")}accessory=${jack}\n`;
+  const inputs = (state) => parse(`${two}worker=input=active|${jack}\nworker=input=${state}|${usb}\n`);
+  assert.deepEqual(accessories(inputs("waiting_accessory")), [
+    "Generic Xiaomi Type-C Earphones 1 (Type-C): Not connected.",
+    "Card: Button Jack (3.5 mm): Blocking.",
+  ]);
+  assert.deepEqual(describe(inputs("waiting_accessory")).reason, "Blocking Center.");
+  assert.match(describe(inputs("needs_block_all")).reason, /^Blocking Center\. Generic .* \(Type-C\): .*Choose Block all/);
+  assert.deepEqual(accessories(parse(base)), ["Generic Xiaomi Type-C Earphones 1 (Type-C)"]);
+  assert.match(describe(parse(edit(base, "enrollments", "2"))).reason, /Press Save to include/);
 });
 
 test("saved generation and confirmed active generation are independent", () => {
@@ -104,5 +119,13 @@ test("operation results", () => {
   assert.equal(result("apply", "apply=ok:active\n").ok, false);
   assert.equal(result("pause", "pause=error:Store(Stale)\n").ok, false);
   assert.equal(result("enroll usb", "enroll=ok:enrolled:usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1\n").ok, true);
+  const refused = (kind, reasons) => result(`enroll ${kind}`, `enroll=error:NoCandidate("${reasons}")\n`);
+  assert.match(refused("usb", "event0=not_usb,event1=virtual").text, /no Type-C earphones/);
+  assert.match(refused("usb", "event0=not_usb,event1=other_keys").text, /mix their buttons/);
+  assert.match(refused("usb", "event0=not_usb,event1=no_audio").text, /no audio/);
+  assert.match(refused("jack", "event0=not_jack,event1=event_types").text, /plug detection/);
+  assert.match(refused("jack", "event0=not_jack").text, /no separate input/);
+  assert.equal(refused("jack", "event0=not_jack").ok, false);
+  assert.match(result("enroll usb", "enroll=error:AmbiguousCandidates\n").text, /identical/);
   assert.deepEqual(result("enroll usb", "sh: not found\n"), { ok: false, text: "sh: not found" });
 });

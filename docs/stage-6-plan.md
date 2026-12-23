@@ -257,7 +257,7 @@ The beta contains decisions [0007](decisions/0007-shorted-and-noisy-buttons.md) 
 | --- | --- | --- |
 | `83b8ab3` | `0038c1a7…3e31` | Never installed. Suspend could make a healthy worker look stalled |
 | `dc1f19d` | `939d76bd1a16b76100a2d79639bfd9868c1bdb925835c7968d7df45638d4a616` | Installed for the run below. Records a false failure at reboot |
-| `f11b4be` | `985dd9265f609b503964d0701e0be5f73ff939ea413f415f00a83db218b037ef` | Current candidate. Not installed |
+| `f11b4be` | `985dd9265f609b503964d0701e0be5f73ff939ea413f415f00a83db218b037ef` | Current candidate. Installed, see below |
 
 Two clean builds from `f11b4be` produced identical 883,216-byte workers, SHA-256 `c7e226712c48c2e69a039b4629780d1d18d9eeb315d8ccd5e8b41d6710c122b4`. The ELF is an AArch64 PIE with `/system/bin/linker64`, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 92 imports are in the API 31 stubs, and no host paths were found. The ZIP `earkey-control-0.2.0-beta.1.zip` is 475,414 bytes, with two byte-identical builds from package commit `b924c53`. The packaging host had Node 26.15.1, npm 11.21.3 and Python 3.14.6.
 
@@ -276,3 +276,11 @@ Authorized run with the `dc1f19d` package on ROM `PixelOS_sweet-17.0-20261208-17
 | Simulated presses | Five Volume Down presses were written to the jack input with `sendevent` in each state. Android's input dispatcher received 10 of 10 events while paused and 0 of 10 while blocking, before and after. EarKey counted all five |
 
 The simulated presses show that Android is cut off from the input while EarKey blocks. They are not real button presses.
+
+The `f11b4be` package was then installed over the `dc1f19d` build with one more reboot, again with the pinned ZIP and worker digests. The four settings files were byte-identical afterwards. The jack was active at generation 78 when read 36 seconds after the kernel started, with no failures. The simulated press test gave the same result: 0 of 10 events while blocking, 10 of 10 while paused, and 0 of 10 after resume.
+
+Still open on this package:
+
+- **Shutdown fix.** The `dc1f19d` build handled this reboot and again saved a false `UnexpectedExit`, so it happened on both observed reboots. The next restart is the first one that `f11b4be` handles.
+- **Suspend fix.** The phone was charging and never suspended. The charger driver held the only active kernel wakeup source.
+- **The phone's own volume and power keys**, calls, the microphone and Type-C earphones were not checked.

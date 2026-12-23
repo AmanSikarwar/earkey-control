@@ -234,3 +234,11 @@ Authorized run on a combination without a measured profile: ROM `PixelOS_sweet-1
 This confirms the session limit fix in one session on one phone. The phone's own volume keys, calls, the microphone, held keys, boot with the earphones connected and rescue were not checked on this combination.
 
 The cause of the 21 December latch is unknown, because the logs from that time were gone. `worker.status` was last written as `stopped` about one second before the latch was saved, which fits a stop requested by the supervisor but does not prove which fault caused it. The supervisor's failure count is reset only when the latch is cleared, so three separate faults within one daemon run set the latch however far apart they are. Alpha.8 still behaves this way. The module remains installed with Block all.
+
+### Alpha.9 package (23 December 2026)
+
+Alpha.9 resets the failure count after a 10-minute healthy run ([decision 0006](decisions/0006-failure-count-reset.md)) and keeps the last failure across restarts, in `status` and in the WebUI. Two clean builds from `00c400b` produced identical 939,776-byte workers, SHA-256 `27abf5a94a3161de30717e46693e4855edcd0d8997a5ba57e9346a871f500711`. The NDK revision and the three tool hashes matched the pins. The ELF is an AArch64 PIE with `/system/bin/linker64`, the API 31 note, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 93 imports are in the API 31 stubs, and no host paths were found. The ZIP `earkey-control-0.1.0-alpha.9.zip` is 543,321 bytes, SHA-256 `36a181b5b5e4cc35f31ff1d0bb296311da91256d1da2abe16c1ffbeda2b33f8f`, with two byte-identical builds from package commit `8d6bf99` and the same file list as alpha.8.
+
+The packaging host had the same Node 26.15.1, npm 11.21.3 and Python 3.14.6 as for alpha.8. Module tests (8), preflight tests (16 and 23), WebUI tests (6) and the macOS Rust workspace (76) pass. The page was viewed in a desktop browser at 375 pixels wide with sample status data, and the last failure wrapped without overflow.
+
+Not installed on the phone. The phone run still has to show that the update keeps the settings and that blocking works. Neither the count reset nor the saved failure has been seen on the phone.

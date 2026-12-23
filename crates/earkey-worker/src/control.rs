@@ -164,6 +164,7 @@ pub fn status(store: &Store) -> Vec<(&'static str, String)> {
     for (key, file) in [
         ("worker", Runtime::Worker),
         ("supervisor", Runtime::Supervisor),
+        ("last_failure", Runtime::Failure),
     ] {
         match store.read_runtime(file) {
             Ok(Some(text)) => lines.extend(text.lines().map(|line| (key, line.to_owned()))),

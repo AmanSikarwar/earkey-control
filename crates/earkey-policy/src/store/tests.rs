@@ -677,6 +677,9 @@ fn runtime_status_files_are_bounded_private_and_separate() {
     store
         .write_runtime(Runtime::Worker, "state=active\n")
         .unwrap();
+    store
+        .write_runtime(Runtime::Failure, "fault=ProgressStalled\n")
+        .unwrap();
     assert_eq!(
         store.read_runtime(Runtime::Worker).unwrap().as_deref(),
         Some("state=active\n")
@@ -684,6 +687,10 @@ fn runtime_status_files_are_bounded_private_and_separate() {
     assert_eq!(
         store.read_runtime(Runtime::Supervisor).unwrap().as_deref(),
         Some("phase=Running\n")
+    );
+    assert_eq!(
+        store.read_runtime(Runtime::Failure).unwrap().as_deref(),
+        Some("fault=ProgressStalled\n")
     );
     let metadata = fs::metadata(scratch.0.join("worker.status")).unwrap();
     assert_eq!(metadata.mode() & 0o7777, 0o600);

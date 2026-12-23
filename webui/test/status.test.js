@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeGeneration, applyCommand, command, controls, describe, lastFailure, parse, result, savedGroups } from "../dist/status.js";
+import { activeGeneration, applyCommand, blockedPresses, command, controls, describe, lastFailure, parse, result, savedGroups } from "../dist/status.js";
 
 const W = "/data/adb/modules/earkey_control/bin/earkey-worker";
 const base = `enrollments=1
@@ -77,6 +77,13 @@ test("the saved failure outlives the running service's last fault", () => {
   const when = new Date(1797834083000).toLocaleString();
   assert.equal(lastFailure(parse(saved)), `ProgressStalled, ${when} (worker: active:generation=4:blocked=Center)`);
   assert.equal(describe(parse(saved)).state, "Active");
+});
+
+test("blocked presses are shown only for the running session", () => {
+  const counted = `${base}worker=blocked_presses=Center:3,VolumeUp:0\n`;
+  assert.equal(blockedPresses(parse(counted)), "Center 3, Volume Up 0");
+  assert.equal(blockedPresses(parse(base)), "none reported");
+  assert.equal(blockedPresses(parse(edit(counted, "supervisor", "phase=Inactive(Paused)"))), "none reported");
 });
 
 test("commands are allowlisted", () => {

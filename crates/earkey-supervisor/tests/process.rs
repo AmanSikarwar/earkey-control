@@ -242,7 +242,7 @@ fn exit_is_unconfirmed_until_an_escaped_descendant_is_gone() {
 #[test]
 fn malformed_frame_ends_reporting_until_progress_stalls() {
     let mut host = Fake::new(&format!(
-        r"{STARTED}; printf '\377\000\000\000\000\000\000\000\000'; {PROGRESS}; sleep 30"
+        r"trap '' PIPE; {STARTED}; printf '\377\000\000\000\000\000\000\000\000'; sleep 0.1; {PROGRESS}; sleep 30"
     ));
     let mut supervisor = supervisor();
     let mut adapter = unsafe { Adapter::new() };

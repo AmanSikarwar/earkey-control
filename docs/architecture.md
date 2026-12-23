@@ -88,6 +88,8 @@ An `Observation` lends itself to the policy matcher as a `Candidate`. `Accessory
 - `pause`, `resume`, `disable-next-boot` and `enable-next-boot` use the dedicated recovery operations.
 - `status` reports the enrollment count and accessory IDs, each available control with its effects, the `stay-inactive` marker, the saved generation, enabled, paused, boot-disabled, the restart latch, and blocked groups per profile.
 
+- `report` prints the phone, its wired earphone inputs and the `status` lines for an issue ([privacy](privacy.md)).
+
 Each write reports the saved generation only. The active generation needs the worker's acknowledgment in a later increment. `Store::open_dir` provides the same checks over a directory owned by the effective user, for host tests.
 
 ## Production worker loop

@@ -1,8 +1,8 @@
-//! Blocked-group selections and their disclosed effects.
+//! Blocked-group selections.
 
-use earkey_policy::identity::{Evidence, Group, LinuxKey};
+use earkey_policy::identity::{Group, LinuxKey};
 
-/// Which measured control groups a session blocks.
+/// Which control groups to block.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Selection {
     Passthrough,
@@ -11,8 +11,7 @@ pub enum Selection {
 }
 
 impl Selection {
-    /// Parses `passthrough`, `block-all`, or a comma list of distinct
-    /// `center`, `volume-up` and `volume-down`.
+    /// Parses `passthrough`, `block-all`, or a comma list of distinct group names.
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "passthrough" => return Some(Self::Passthrough),
@@ -21,12 +20,7 @@ impl Selection {
         }
         let mut groups = Vec::new();
         for name in text.split(',') {
-            let group = match name {
-                "center" => Group::Center,
-                "volume-up" => Group::VolumeUp,
-                "volume-down" => Group::VolumeDown,
-                _ => return None,
-            };
+            let group = Group::ALL.into_iter().find(|group| group.name() == name)?;
             if groups.contains(&group) {
                 return None;
             }
@@ -34,44 +28,12 @@ impl Selection {
         }
         Some(Self::Groups(groups))
     }
-
-    /// The blocked groups for `evidence`; `BlockAll` means every measured control.
-    pub fn groups(&self, evidence: Evidence) -> Vec<Group> {
-        match self {
-            Self::Passthrough => vec![],
-            Self::BlockAll => evidence.controls().iter().map(|c| c.group).collect(),
-            Self::Groups(groups) => groups.clone(),
-        }
-    }
 }
 
-/// The keys that blocking `groups` hides from Android.
-pub fn blocked_keys(evidence: Evidence, groups: &[Group]) -> Vec<LinuxKey> {
-    evidence
-        .controls()
-        .iter()
-        .filter(|control| groups.contains(&control.group))
-        .map(|control| control.linux)
-        .collect()
-}
-
-/// Disclosed effects of blocking `groups`, including shared center behavior.
-pub fn blocked_effects(evidence: Evidence, groups: &[Group]) -> String {
-    let effects: Vec<&str> = evidence
-        .controls()
-        .iter()
-        .filter(|control| groups.contains(&control.group))
-        .flat_map(|control| {
-            control
-                .observed_effects
-                .iter()
-                .chain(control.reported_effects)
-        })
+/// The keys among `keys` that blocking `groups` hides from Android.
+pub fn blocked_keys(keys: &[LinuxKey], groups: &[Group]) -> Vec<LinuxKey> {
+    keys.iter()
         .copied()
-        .collect();
-    if effects.is_empty() {
-        "none".into()
-    } else {
-        effects.join("|")
-    }
+        .filter(|&key| Group::of(key).is_some_and(|group| groups.contains(&group)))
+        .collect()
 }

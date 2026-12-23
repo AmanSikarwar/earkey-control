@@ -1,12 +1,11 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "generation": 0,
   "enabled": true,
   "preset": "custom",
   "profiles": [
     {
-      "evidence": "xiaomi_pixelos20261107",
-      "usb_serial": "SYNTHETIC-ENROLLMENT",
+      "accessory": "usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1",
       "enabled": true,
       "blocked_groups": ["center"]
     }

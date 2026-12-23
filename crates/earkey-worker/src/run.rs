@@ -1,27 +1,25 @@
 //! Production worker loop driven by the durable policy.
 //!
 //! The loop reports progress on every pass, including while Android has not yet
-//! opened the proxy. It waits without failing while the
-//! policy is disabled or unreadable, no enrolled profile matches the running
-//! ROM and kernel, the accessory is absent, an allowed key is down at
-//! acquisition, or another program holds a grab. It forwards with the policy's
+//! opened the proxy. It waits without failing while the policy is disabled or
+//! unreadable, the accessory is absent, its layout only works with every button
+//! blocked, an allowed key is down at acquisition, or another program holds a
+//! grab. It forwards with the policy's
 //! blocked groups, returns to waiting on unplug, and reacquires at the next
 //! neutral boundary when the saved generation changes. Only `SIGTERM` (the stop
 //! flag) ends it successfully; any other session fault ends it with failure so
 //! the supervisor counts it.
 
 use crate::device::Opened;
-use crate::environment::Observed;
 use crate::forward::{self, Counts, End, Tally};
-use crate::inventory::{self, Observation};
+use crate::inventory;
 use crate::layout;
 use crate::proxy::{Proxy, wait_ready};
-use crate::proxy_check::proxy_keys;
 use crate::selection::blocked_keys;
 use earkey_engine::Fault;
-use earkey_policy::identity::{Evidence, Group};
+use earkey_policy::identity::{Accessory, Group};
 use earkey_policy::policy::{Policy, RecoveryLatch};
-use earkey_policy::store::{EnrollmentRecord, Runtime, Store};
+use earkey_policy::store::{Runtime, Store};
 use earkey_supervisor::process::{progress_frame, started_frame};
 use std::io::{self, Write};
 use std::path::Path;
@@ -36,9 +34,6 @@ const PRESSES_INTERVAL: Duration = Duration::from_secs(5);
 /// Inputs for one worker process.
 pub struct Context<'a> {
     pub root: &'a Path,
-    pub environment: &'a Observed,
-    /// `Generic.kl` digest; production computes it once with [`layout::generic_digest`].
-    pub layout: &'a str,
     pub store: &'a Store,
     /// Wait between passes while inactive, and the policy watch interval.
     pub poll: Duration,
@@ -49,35 +44,18 @@ pub struct Context<'a> {
 
 struct Acquired {
     opened: Opened,
-    evidence: Evidence,
+    accessory: Accessory,
     groups: Vec<Group>,
     generation: u64,
 }
 
 fn load(store: &Store) -> Result<Policy, String> {
-    let records = store
+    let enrollments = store
         .enrollments()
         .map_err(|error| format!("enrollments:{error:?}"))?;
-    let verified: Vec<_> = records
-        .iter()
-        .filter_map(EnrollmentRecord::verified)
-        .collect();
     store
-        .load(&verified)
+        .load(&enrollments)
         .map_err(|error| format!("policy:{error:?}"))
-}
-
-fn digests<'a>(root: &Path, nodes: &[Observation], generic: &'a str) -> Vec<&'a str> {
-    nodes
-        .iter()
-        .map(|node| {
-            if layout::has_override(root, node) {
-                "override"
-            } else {
-                generic
-            }
-        })
-        .collect()
 }
 
 /// One acquisition attempt, or the state to wait in.
@@ -90,56 +68,39 @@ fn acquire(ctx: &Context<'_>) -> Result<Acquired, String> {
     if recovery.paused || recovery.boot_disabled || recovery.latch != RecoveryLatch::Clear {
         return Err("recovery_inactive".into());
     }
-    let env = ctx.environment.as_environment();
-    if !(0..policy.profile_count())
-        .filter_map(|index| policy.profile_evidence(index))
-        .any(|evidence| evidence.matches_environment(&env))
-    {
-        return Err("unsupported_environment".into());
-    }
     let (sys, dev) = (ctx.root.join("sys"), ctx.root.join("dev"));
     let nodes =
         inventory::scan(&sys, &dev).map_err(|error| format!("inventory:{:?}", error.kind()))?;
-    let marks = digests(ctx.root, &nodes, ctx.layout);
-    let candidates: Vec<_> = nodes
-        .iter()
-        .zip(&marks)
-        .map(|(n, d)| n.candidate(d))
-        .collect();
+    let candidates: Vec<_> = nodes.iter().map(|node| node.candidate()).collect();
     let targets = policy
-        .targets(&env, &candidates)
+        .targets(&candidates)
         .map_err(|error| format!("refused:{error:?}"))?;
     // ponytail: the first target only; several enrolled accessories at once is a later case.
     let target = targets
         .first()
         .ok_or_else(|| "waiting_accessory".to_owned())?;
     let index = target.profile_index();
-    let evidence = policy
-        .profile_evidence(index)
+    let accessory = policy
+        .accessory(index)
         .ok_or_else(|| "profile_missing".to_owned())?;
     let node = nodes
         .iter()
         .find(|node| node.instance == target.instance())
         .ok_or_else(|| "target_vanished".to_owned())?;
+    let groups = policy.blocked_groups(index);
+    if groups.len() < accessory.groups().count() && layout::is_named(ctx.root, node) {
+        return Err("needs_block_all".into());
+    }
     let opened = Opened::open(&dev, node).map_err(|error| format!("open:{:?}", error.kind()))?;
     let fresh =
         inventory::scan(&sys, &dev).map_err(|error| format!("rescan:{:?}", error.kind()))?;
-    let fresh_marks = digests(ctx.root, &fresh, ctx.layout);
-    let fresh: Vec<_> = fresh
-        .iter()
-        .zip(&fresh_marks)
-        .map(|(n, d)| n.candidate(d))
-        .collect();
-    match policy.revalidate(target, &opened.candidate(node, ctx.layout), &env, &fresh) {
+    let fresh: Vec<_> = fresh.iter().map(|node| node.candidate()).collect();
+    match policy.revalidate(target, &opened.candidate(node), &fresh) {
         Ok(true) => {}
         Ok(false) => return Err("revalidate:mismatch".into()),
         Err(error) => return Err(format!("revalidate:{error:?}")),
     }
-    let groups: Vec<Group> = policy
-        .blocked_controls(index)
-        .map(|control| control.group)
-        .collect();
-    let blocked = blocked_keys(evidence, &groups);
+    let blocked = blocked_keys(accessory.keys(), &groups);
     if opened
         .pressed_keys()
         .map_err(|error| format!("neutral:{:?}", error.kind()))?
@@ -150,7 +111,7 @@ fn acquire(ctx: &Context<'_>) -> Result<Acquired, String> {
     }
     Ok(Acquired {
         opened,
-        evidence,
+        accessory: accessory.clone(),
         groups,
         generation: policy.generation(),
     })
@@ -165,13 +126,17 @@ pub fn status_text(state: &str) -> String {
     format!("state={state}\nactive_generation={active}\n")
 }
 
-/// Presses read and hidden from Android in this session, per blocked control.
-fn blocked_presses(evidence: Evidence, groups: &[Group], read: &Counts) -> String {
-    let counts: Vec<String> = evidence
-        .controls()
+/// Presses read and hidden from Android in this session, per blocked group.
+fn blocked_presses(accessory: &Accessory, groups: &[Group], read: &Counts) -> String {
+    let counts: Vec<String> = groups
         .iter()
-        .filter(|control| groups.contains(&control.group))
-        .map(|control| format!("{:?}:{}", control.group, read.presses(control.linux)))
+        .map(|group| {
+            let presses: u64 = blocked_keys(accessory.keys(), &[*group])
+                .into_iter()
+                .map(|key| read.presses(key))
+                .sum();
+            format!("{group:?}:{presses}")
+        })
         .collect();
     format!("blocked_presses={}\n", counts.join(","))
 }
@@ -258,11 +223,7 @@ fn pump(
         };
         note(report, "discovering".into());
         let dev = ctx.root.join("dev");
-        let proxy = match Proxy::create(
-            &dev,
-            acquired.opened.input_id,
-            &proxy_keys(acquired.evidence),
-        ) {
+        let proxy = match Proxy::create(&dev, acquired.opened.input_id, acquired.accessory.keys()) {
             Ok(proxy) => proxy,
             Err(error) => {
                 note(report, format!("proxy:{:?}", error.kind()));
@@ -313,7 +274,7 @@ fn pump(
         let end = forward::run(
             &acquired.opened,
             &proxy,
-            acquired.evidence,
+            acquired.accessory.keys(),
             &acquired.groups,
             forward::Limits {
                 session: None,
@@ -339,7 +300,7 @@ fn pump(
                 }
                 if step == 1 || presses.0.elapsed() >= PRESSES_INTERVAL {
                     presses.0 = Instant::now();
-                    let text = blocked_presses(acquired.evidence, &acquired.groups, read);
+                    let text = blocked_presses(&acquired.accessory, &acquired.groups, read);
                     if text != presses.1 {
                         let _ = ctx
                             .store

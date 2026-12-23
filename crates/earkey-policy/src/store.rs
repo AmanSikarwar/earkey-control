@@ -1,5 +1,7 @@
-use crate::identity::{Evidence, VerifiedEnrollment};
-use crate::policy::{MAX_POLICY_BYTES, Policy, PolicyError, Recovery, RecoveryLatch};
+use crate::identity::Accessory;
+use crate::policy::{
+    MAX_POLICY_BYTES, Policy, PolicyError, Recovery, RecoveryLatch, Schema1Evidence, strict,
+};
 use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -12,6 +14,8 @@ const TEMP: &CStr = c"policy.tmp";
 const STAY_INACTIVE: &CStr = c"stay-inactive";
 const ENROLLMENTS: &CStr = c"enrollments.json";
 const ENROLLMENTS_TEMP: &CStr = c"enrollments.tmp";
+const POLICY_BACKUP: &CStr = c"policy.v1.json";
+const ENROLLMENTS_BACKUP: &CStr = c"enrollments.v1.json";
 /// Maximum size of a generated runtime status file.
 pub const MAX_RUNTIME_BYTES: usize = 4096;
 
@@ -33,7 +37,7 @@ impl Runtime {
         }
     }
 }
-const ENROLLMENT_SCHEMA: u32 = 1;
+const ENROLLMENT_SCHEMA: u32 = 2;
 /// Maximum durable enrollments; equal to the policy profile limit.
 pub const MAX_ENROLLMENTS: usize = 8;
 const DIRECTORY: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY;
@@ -62,45 +66,50 @@ pub enum StoreError {
     InvalidRuntime,
 }
 
-/// A durable enrollment written only by [`Store::enroll`] from a live observation.
-#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct EnrollmentRecord {
-    pub evidence: Evidence,
-    pub usb_serial: String,
-}
-
-impl EnrollmentRecord {
-    /// Records read from the store were validated when parsed.
-    pub fn verified(&self) -> Option<VerifiedEnrollment<'_>> {
-        VerifiedEnrollment::from_reviewed_measurement(self.evidence, &self.usb_serial)
-    }
+struct Enrollments<T> {
+    schema_version: u32,
+    enrollments: Vec<T>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct Enrollments {
-    schema_version: u32,
-    enrollments: Vec<EnrollmentRecord>,
+struct Schema1Enrollment {
+    evidence: Schema1Evidence,
+    usb_serial: String,
 }
 
-fn parse_enrollments(bytes: &[u8]) -> Result<Vec<EnrollmentRecord>, StoreError> {
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| StoreError::InvalidEnrollments)?;
-    let parsed: Enrollments =
-        serde_json::from_slice(bytes).map_err(|_| StoreError::InvalidEnrollments)?;
-    if parsed.schema_version != ENROLLMENT_SCHEMA
-        || serde_json::to_value(&parsed).map_err(|_| StoreError::InvalidEnrollments)? != value
-    {
-        return Err(StoreError::InvalidEnrollments);
-    }
-    let records = parsed.enrollments;
+/// Schema 1 records all name units of one model, so they become one enrollment.
+fn parse_enrollments(bytes: &[u8]) -> Result<Vec<Accessory>, StoreError> {
+    let invalid = || StoreError::InvalidEnrollments;
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let records = match value["schema_version"].as_u64() {
+        Some(1) => {
+            let old: Enrollments<Schema1Enrollment> = strict(bytes, &value).ok_or_else(invalid)?;
+            if old.enrollments.is_empty() {
+                vec![]
+            } else {
+                vec![Accessory::schema_1()]
+            }
+        }
+        Some(2) => {
+            strict::<Enrollments<Accessory>>(bytes, &value)
+                .ok_or_else(invalid)?
+                .enrollments
+        }
+        _ => return Err(invalid()),
+    };
     if records.len() > MAX_ENROLLMENTS {
         return Err(StoreError::TooManyEnrollments);
     }
     for (index, record) in records.iter().enumerate() {
-        if record.verified().is_none() || records[..index].contains(record) {
-            return Err(StoreError::InvalidEnrollments);
+        if record.check().is_err()
+            || records[..index]
+                .iter()
+                .any(|earlier| earlier.id() == record.id())
+        {
+            return Err(invalid());
         }
     }
     Ok(records)
@@ -230,7 +239,7 @@ impl Store {
     }
 
     /// Missing policy yields generation zero and no targets. Other failures must leave input inactive.
-    pub fn load(&self, enrollments: &[VerifiedEnrollment<'_>]) -> Result<Policy, StoreError> {
+    pub fn load(&self, enrollments: &[Accessory]) -> Result<Policy, StoreError> {
         let lock = open_at(&self.directory, c".", DIRECTORY)?;
         lock.lock_shared()?;
         self.load_locked(enrollments)
@@ -266,40 +275,38 @@ impl Store {
     }
 
     /// Reads durable enrollments. A missing file means none.
-    pub fn enrollments(&self) -> Result<Vec<EnrollmentRecord>, StoreError> {
+    pub fn enrollments(&self) -> Result<Vec<Accessory>, StoreError> {
         let lock = open_at(&self.directory, c".", DIRECTORY)?;
         lock.lock_shared()?;
         self.enrollments_locked()
     }
 
-    /// Adds an enrollment made by [`VerifiedEnrollment::from_observation`]. Ordinary policy
-    /// saves cannot create one. Adding an existing enrollment changes nothing.
-    pub fn enroll(&self, enrollment: &VerifiedEnrollment<'_>) -> Result<(), StoreError> {
+    /// Adds an enrollment made by [`Accessory::from_candidate`], or replaces the one with the
+    /// same ID. Ordinary policy saves cannot create one.
+    pub fn enroll(&self, accessory: &Accessory) -> Result<(), StoreError> {
         let lock = open_at(&self.directory, c".", DIRECTORY)?;
         lock.lock()?;
         let mut records = self.enrollments_locked()?;
-        let record = EnrollmentRecord {
-            evidence: enrollment.evidence(),
-            usb_serial: enrollment.serial().to_owned(),
-        };
-        if records.contains(&record) {
+        if records.contains(accessory) {
             return Ok(());
         }
+        records.retain(|record| record.id() != accessory.id());
         if records.len() >= MAX_ENROLLMENTS {
             return Err(StoreError::TooManyEnrollments);
         }
-        records.push(record);
+        records.push(accessory.clone());
         let canonical = serde_json::to_vec(&Enrollments {
             schema_version: ENROLLMENT_SCHEMA,
             enrollments: records,
         })
         .map_err(|_| StoreError::InvalidEnrollments)?;
+        self.back_up_schema_1(ENROLLMENTS, ENROLLMENTS_TEMP, ENROLLMENTS_BACKUP)?;
         self.write_private(ENROLLMENTS_TEMP, ENROLLMENTS, &canonical)?;
         self.directory.sync_all()?;
         Ok(())
     }
 
-    fn enrollments_locked(&self) -> Result<Vec<EnrollmentRecord>, StoreError> {
+    fn enrollments_locked(&self) -> Result<Vec<Accessory>, StoreError> {
         self.check_directory()?;
         let Some(file) = self.private_file(ENROLLMENTS)? else {
             return Ok(vec![]);
@@ -319,7 +326,7 @@ impl Store {
         Ok(policy)
     }
 
-    fn load_locked(&self, enrollments: &[VerifiedEnrollment<'_>]) -> Result<Policy, StoreError> {
+    fn load_locked(&self, enrollments: &[Accessory]) -> Result<Policy, StoreError> {
         self.check_directory()?;
         let Some(file) = self.private_file(POLICY)? else {
             return Ok(Policy::inactive());
@@ -332,11 +339,7 @@ impl Store {
     }
 
     /// The request names the generation it edits. Success reports a durable save only.
-    pub fn save(
-        &self,
-        bytes: &[u8],
-        enrollments: &[VerifiedEnrollment<'_>],
-    ) -> Result<Policy, StoreError> {
+    pub fn save(&self, bytes: &[u8], enrollments: &[Accessory]) -> Result<Policy, StoreError> {
         let mut requested = Policy::parse(bytes, enrollments)?;
 
         // Reopen the directory to acquire a separate lock even for threads sharing this Store.
@@ -376,7 +379,7 @@ impl Store {
         &self,
         requested_generation: u64,
         operation: RecoveryOperation,
-        enrollments: &[VerifiedEnrollment<'_>],
+        enrollments: &[Accessory],
     ) -> Result<Policy, StoreError> {
         let lock = open_at(&self.directory, c".", DIRECTORY)?;
         lock.lock()?;
@@ -421,10 +424,31 @@ impl Store {
     }
 
     fn write_policy(&self, canonical: &[u8], generation: u64) -> Result<(), StoreError> {
+        self.back_up_schema_1(POLICY, TEMP, POLICY_BACKUP)?;
         self.write_private(TEMP, POLICY, canonical)?;
         self.directory
             .sync_all()
             .map_err(|source| StoreError::DurabilityUncertain { generation, source })
+    }
+
+    /// Keeps a schema 1 file, which an older module needs, before its first replacement.
+    fn back_up_schema_1(
+        &self,
+        current: &CStr,
+        temp: &CStr,
+        backup: &CStr,
+    ) -> Result<(), StoreError> {
+        let Some(file) = self.private_file(current)? else {
+            return Ok(());
+        };
+        let bytes = read_bounded(file)?;
+        let schema_1 = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .is_ok_and(|value| value["schema_version"] == 1);
+        if schema_1 {
+            self.write_private(temp, backup, &bytes)?;
+            self.directory.sync_all()?;
+        }
+        Ok(())
     }
 
     /// Atomically replaces `target` through `temp`. The caller synchronizes the directory.

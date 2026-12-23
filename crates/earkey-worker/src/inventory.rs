@@ -13,15 +13,16 @@ const MAX_NODES: usize = 64;
 const MAX_ATTRIBUTE: u64 = 4096;
 const MAX_NAME: usize = 256;
 const MAX_BITMAP_WORDS: usize = 64;
+const BUS_USB: u16 = 3;
+const USB_CLASS_AUDIO: u8 = 1;
+const USB_CLASS_HID: u8 = 3;
 
 /// Complete observations for one `eventN` node.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Observation {
     pub event: String,
     pub instance: NodeInstance,
-    pub usb_hid: Option<UsbHid>,
-    pub usb_serial: Option<String>,
-    pub usb_driver: Option<String>,
+    pub usb: Option<UsbHid>,
     pub is_virtual: bool,
     pub input_id: [u16; 4],
     pub name: String,
@@ -33,16 +34,13 @@ pub struct Observation {
 
 impl Observation {
     /// Borrows this observation as a matcher candidate.
-    pub fn candidate<'a>(&'a self, layout_sha256: &'a str) -> Candidate<'a> {
+    pub fn candidate(&self) -> Candidate<'_> {
         Candidate {
             instance: self.instance,
-            usb_hid: self.usb_hid,
-            usb_serial: self.usb_serial.as_deref(),
-            usb_driver: self.usb_driver.as_deref(),
+            usb: self.usb,
             is_virtual: self.is_virtual,
             input_id: self.input_id,
             name: &self.name,
-            layout_sha256,
             event_types: &self.event_types,
             keys: &self.keys,
             misc: &self.misc,
@@ -98,12 +96,9 @@ fn observe(sys: &Path, dev: &Path, virtual_root: &Path, event: String) -> io::Re
     let bitmap = |path: PathBuf| bits(&attribute(&path)?);
     let capabilities = input.join("capabilities");
 
-    let (usb_hid, usb_serial, usb_driver) = usb_ancestry(input)?;
     Ok(Observation {
         instance,
-        usb_hid,
-        usb_serial,
-        usb_driver,
+        usb: usb_ancestry(input)?,
         is_virtual: real.starts_with(virtual_root),
         input_id,
         name,
@@ -118,51 +113,60 @@ fn observe(sys: &Path, dev: &Path, virtual_root: &Path, event: String) -> io::Re
     })
 }
 
-type Usb = (Option<UsbHid>, Option<String>, Option<String>);
-
-/// Accepts only `usb-device/interface/BBBB:VVVV:PPPP.N/input/inputM`.
-fn usb_ancestry(input: &Path) -> io::Result<Usb> {
-    let parent = |path: &Path| path.parent().map(Path::to_path_buf);
-    let Some(hid) = parent(input)
+/// Accepts only `usb-device/interface/BBBB:VVVV:PPPP.N/input/inputM` where `usbhid`
+/// drives the interface and its IDs agree with the USB device.
+fn usb_ancestry(input: &Path) -> io::Result<Option<UsbHid>> {
+    let Some(hid) = input
+        .parent()
         .filter(|path| path.file_name().is_some_and(|name| name == "input"))
-        .and_then(|path| parent(&path))
+        .and_then(Path::parent)
     else {
-        return Ok((None, None, None));
+        return Ok(None);
     };
     let Some(ids) = hid
         .file_name()
         .and_then(|name| name.to_str())
         .and_then(hid_ids)
     else {
-        return Ok((None, None, None));
+        return Ok(None);
     };
-    let Some(interface) = parent(&hid).filter(|path| path.join("bInterfaceNumber").is_file())
+    let Some(interface) = hid
+        .parent()
+        .filter(|path| path.join("bInterfaceNumber").is_file())
     else {
-        return Ok((None, None, None));
+        return Ok(None);
     };
-    let Some(device) = parent(&interface).filter(|path| path.join("idVendor").is_file()) else {
-        return Ok((None, None, None));
+    let Some(device) = interface
+        .parent()
+        .filter(|path| path.join("idVendor").is_file())
+    else {
+        return Ok(None);
     };
     let usb = UsbHid {
         vendor: hex_u16(&attribute(&device.join("idVendor"))?)?,
         product: hex_u16(&attribute(&device.join("idProduct"))?)?,
         revision: hex_u16(&attribute(&device.join("bcdDevice"))?)?,
         interface: hex_u8(&attribute(&interface.join("bInterfaceNumber"))?)?,
-        interface_class: hex_u8(&attribute(&interface.join("bInterfaceClass"))?)?,
-        hid_bus: ids[0],
-        hid_vendor: ids[1],
-        hid_product: ids[2],
+        audio: has_audio_interface(device)?,
     };
-    let serial = optional(&device.join("serial"))?;
     let driver = match fs::read_link(interface.join("driver")) {
-        Ok(target) => target
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_owned),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Ok(target) => target.file_name().is_some_and(|name| name == "usbhid"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error),
     };
-    Ok((Some(usb), serial, driver))
+    let hid_class = hex_u8(&attribute(&interface.join("bInterfaceClass"))?)? == USB_CLASS_HID;
+    Ok((driver && hid_class && ids == [BUS_USB, usb.vendor, usb.product]).then_some(usb))
+}
+
+fn has_audio_interface(device: &Path) -> io::Result<bool> {
+    for entry in fs::read_dir(device)? {
+        if let Some(class) = optional(&entry?.path().join("bInterfaceClass"))?
+            && hex_u8(&class)? == USB_CLASS_AUDIO
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn hid_ids(name: &str) -> Option<[u16; 3]> {
@@ -240,7 +244,14 @@ fn hex_u8(text: &str) -> io::Result<u8> {
 fn optional(path: &Path) -> io::Result<Option<String>> {
     match attribute(path) {
         Ok(value) => Ok(Some(value)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
         Err(error) => Err(error),
     }
 }

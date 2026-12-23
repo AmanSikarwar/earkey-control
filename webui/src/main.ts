@@ -143,7 +143,7 @@ function render() {
   boot.disabled = bootOff && releasing;
   $<HTMLButtonElement>("latch").hidden = first(s, "restart_latch") !== "true";
 
-  $("profile").textContent = first(s, "enrolled_evidence") ?? "none";
+  $("profile").textContent = s.get("accessory")?.join(", ") ?? "none";
   $("requested-generation").textContent = requestedGeneration ?? "none";
   $("saved-generation").textContent = first(s, "saved_generation") ?? "none";
   const active = activeGeneration(s);

@@ -1,6 +1,6 @@
 # ROM- and kernel-independent evidence decision
 
-Date: 13 November 2026. Status: **Accepted.** The maintainer decided on 13 November 2026 that the worker should not depend on the kernel or the ROM build, ahead of planned kernel and ROM updates. Acceptance does not authorize device access, installation or a reboot.
+Date: 13 November 2026. Status: **Accepted, replaced by [decision 0008](0008-enrolled-accessories.md).** The maintainer decided on 13 November 2026 that the worker should not depend on the kernel or the ROM build, ahead of planned kernel and ROM updates. Acceptance does not authorize device access, installation or a reboot.
 
 ## Context
 

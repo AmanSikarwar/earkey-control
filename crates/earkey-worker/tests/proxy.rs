@@ -1,7 +1,6 @@
 #![cfg(any(target_os = "linux", target_os = "android"))]
 
-use earkey_policy::identity::{Environment, Evidence, LinuxKey, VerifiedEnrollment};
-use earkey_policy::policy::Policy;
+use earkey_policy::identity::{Accessory, LinuxKey};
 use earkey_worker::inventory::scan;
 use earkey_worker::proxy::{
     PROXY_NAME, Proxy, UI_DEV_CREATE, UI_DEV_DESTROY, UI_DEV_SETUP, UI_SET_EVBIT, UI_SET_KEYBIT,
@@ -207,41 +206,15 @@ fn real_proxy_is_virtual_measured_and_never_targeted() {
     let observations = scan(Path::new("/sys"), &root.0.join("dev")).unwrap();
     let observed = observations.iter().find(|o| o.name == PROXY_NAME).unwrap();
     assert!(observed.is_virtual);
-    assert!(observed.usb_hid.is_none());
+    assert!(observed.usb.is_none());
     assert_eq!(observed.input_id, INPUT_ID);
     assert_eq!(observed.event_types, [0, 1, 4]);
     assert_eq!(observed.keys, KEYS);
     assert_eq!(observed.misc, [4]);
 
-    let environment = Environment {
-        model: "M2101K6P",
-        device: "sweetin",
-        api: 37,
-        rom: "PixelOS_sweet-17.0-20261030-2116",
-        build_id: "CP2A.260605.016",
-        incremental: "1793394994",
-        kernel_release: "4.14.357-reforge-g9b21e3df6c0a",
-        kernel_build: "#2 SMP PREEMPT Mon Nov 9 19:36:49 WIB 2026",
-    };
-    let evidence = Evidence::XiaomiPixelosReforge20261110;
-    let layout = "4d28d904e72ea3beb4d32d73437cf9e7f1ed297a436d51d53b1a248a5cd5f773";
-    let candidates: Vec<_> = observations.iter().map(|o| o.candidate(layout)).collect();
-    assert!(
-        candidates
-            .iter()
-            .all(|c| VerifiedEnrollment::from_observation(evidence, &environment, c).is_none())
-    );
-    let enrollment =
-        VerifiedEnrollment::from_reviewed_measurement(evidence, "SYNTHETIC-ENROLLMENT").unwrap();
-    let request = include_str!("../../../tests/fixtures/identity/reference-policy.json")
-        .replace("xiaomi_pixelos20261107", "xiaomi_pixelos_reforge20261110");
-    let policy = Policy::parse(request.as_bytes(), &[enrollment]).unwrap();
-    assert!(
-        policy
-            .targets(&environment, &candidates)
-            .unwrap()
-            .is_empty()
-    );
+    for node in &observations {
+        assert!(Accessory::from_candidate(&node.candidate()).is_err());
+    }
 
     drop(proxy);
     assert!(!input.exists());

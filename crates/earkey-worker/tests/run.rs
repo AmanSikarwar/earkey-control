@@ -5,11 +5,9 @@
 //! fake `system_server`. Run in the documented container; never on the phone.
 
 use earkey_engine::Event;
-use earkey_policy::identity::{Evidence, VerifiedEnrollment};
 use earkey_policy::store::{Runtime, Store};
-use earkey_worker::control::apply;
+use earkey_worker::control::{apply, enroll};
 use earkey_worker::device::Opened;
-use earkey_worker::environment::{Observed, parse};
 use earkey_worker::forward::{Limits, encode};
 use earkey_worker::inventory;
 use earkey_worker::proxy::{
@@ -30,8 +28,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const SERIAL: &str = "SYNTHETIC-ENROLLMENT";
-const LAYOUT: &str = "4d28d904e72ea3beb4d32d73437cf9e7f1ed297a436d51d53b1a248a5cd5f773";
 const INPUT_ID: [u16; 4] = [3, 0x20, 0x0b21, 0x0201];
 const EARPHONE_KEYS: [u16; 8] = [0x71, 0x72, 0x73, 0x8b, 0xa3, 0xa4, 0xa5, 0x246];
 const EARPHONE_NAME: &str = "Generic Xiaomi Type-C Earphones 1";
@@ -194,10 +190,10 @@ impl Fake {
             ("idVendor", "0020"),
             ("idProduct", "0b21"),
             ("bcdDevice", "0100"),
-            ("serial", SERIAL),
         ] {
             write(&device.join(field), value);
         }
+        write(&device.join("1-1:1.0/bInterfaceClass"), "01");
         let driver = self.0.join("sys/bus/usb/drivers/usbhid");
         fs::create_dir_all(&driver).unwrap();
         let _ = symlink(driver, interface.join("driver"));
@@ -334,76 +330,6 @@ fn proxy_reader(report: &Shared, generation: u64) -> File {
         .unwrap()
 }
 
-fn environment() -> Observed {
-    observed(
-        "Linux version 4.14.357-reforge-g9b21e3df6c0a (b@h) (c) #2 SMP PREEMPT Mon Nov 9 19:36:49 WIB 2026",
-    )
-}
-
-fn observed(version: &str) -> Observed {
-    parse(
-        |name| {
-            Some(
-                match name {
-                    "ro.product.model" => "M2101K6P",
-                    "ro.product.device" => "sweetin",
-                    "ro.build.version.sdk" => "37",
-                    "ro.custom.version" => "PixelOS_sweet-17.0-20261030-2116",
-                    "ro.build.id" => "CP2A.260605.016",
-                    "ro.build.version.incremental" => "1793394994",
-                    _ => return None,
-                }
-                .to_owned(),
-            )
-        },
-        version,
-    )
-    .unwrap()
-}
-
-#[test]
-fn an_unmeasured_device_waits_as_unsupported_without_scanning() {
-    let root = std::env::temp_dir().join(format!("earkey-run-env-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let store_dir = root.join("store");
-    fs::create_dir_all(&root).unwrap();
-    DirBuilder::new().mode(0o700).create(&store_dir).unwrap();
-    let store = Store::open_dir(&store_dir).unwrap();
-    let evidence = Evidence::XiaomiPixelosReforge20261110;
-    store
-        .enroll(&VerifiedEnrollment::from_reviewed_measurement(evidence, SERIAL).unwrap())
-        .unwrap();
-    apply(&store, &Selection::BlockAll, Some(true)).unwrap();
-    let mut environment = observed(
-        "Linux version 4.14.360-other-g0123456789ab (b@h) (c) #5 SMP PREEMPT Fri Nov 13 00:00:00 UTC 2026",
-    );
-    environment.model = "M2101K6G".into();
-    let ctx = Context {
-        root: &root,
-        environment: &environment,
-        layout: LAYOUT,
-        store: &store,
-        poll: Duration::from_millis(20),
-        readiness: Duration::from_secs(1),
-        forward: Limits {
-            stall: Duration::from_millis(100),
-            session: Some(Duration::from_secs(1)),
-            tick: Duration::from_millis(20),
-        },
-    };
-    let stop = AtomicBool::new(false);
-    let report = Shared::default();
-    let passed = thread::scope(|scope| {
-        let worker = scope.spawn(|| run(&ctx, &stop, &mut Vec::new(), &mut report.clone()));
-        report.wait_for("worker_state=unsupported_environment");
-        stop.store(true, Ordering::SeqCst);
-        worker.join().unwrap()
-    });
-    assert!(passed, "{}", report.text());
-    assert!(!report.text().contains("inventory:"), "{}", report.text());
-    let _ = fs::remove_dir_all(&root);
-}
-
 #[test]
 #[ignore = "needs /dev/uinput, CAP_MKNOD and input device access; see docs/build.md"]
 fn the_policy_loop_blocks_reloads_survives_unplug_and_stops() {
@@ -411,26 +337,19 @@ fn the_policy_loop_blocks_reloads_survives_unplug_and_stops() {
     let _ = fs::remove_dir_all(&store_dir);
     DirBuilder::new().mode(0o700).create(&store_dir).unwrap();
     let store = Store::open_dir(&store_dir).unwrap();
-    let evidence = Evidence::XiaomiPixelosReforge20261110;
-    store
-        .enroll(&VerifiedEnrollment::from_reviewed_measurement(evidence, SERIAL).unwrap())
-        .unwrap();
-    apply(&store, &Selection::parse("center").unwrap(), Some(true)).unwrap();
-
     let fake = Fake::new();
     let mut source = Source::create();
     fake.earphones(real_event(&source.sysname).1);
+    enroll(&store, &fake.0).unwrap();
+    apply(&store, &Selection::parse("center").unwrap(), Some(true)).unwrap();
     let dev = fake.0.join("dev");
     let nodes = inventory::scan(&fake.0.join("sys"), &dev).unwrap();
     assert_eq!(nodes.len(), 1);
     let competing_grab = Opened::open(&dev, &nodes[0]).unwrap();
     competing_grab.grab(true).unwrap();
     let source_name = Arc::new(Mutex::new(source.sysname.clone()));
-    let environment = environment();
     let ctx = Context {
         root: &fake.0,
-        environment: &environment,
-        layout: LAYOUT,
         store: &store,
         poll: Duration::from_millis(50),
         readiness: Duration::from_secs(3),
@@ -466,7 +385,13 @@ fn the_policy_loop_blocks_reloads_survives_unplug_and_stops() {
             "progress stalled while Android had not opened the proxy"
         );
         assert!(!report.text().contains("proxy_ready"), "{}", report.text());
+        let named = fake.0.join("vendor/usr/keylayout");
+        fs::create_dir_all(&named).unwrap();
+        let named = named.join("Generic_Xiaomi_Type-C_Earphones_1.kl");
+        fs::write(&named, b"").unwrap();
         android.store(true, Ordering::SeqCst);
+        report.wait_for("worker_state=needs_block_all");
+        fs::remove_file(&named).unwrap();
         report.wait_for("worker_state=grab_conflict");
         assert!(!report.text().contains("worker_state=active:"));
         competing_grab.grab(false).unwrap();
@@ -518,11 +443,9 @@ fn the_policy_loop_blocks_reloads_survives_unplug_and_stops() {
         assert!(!report.text().contains("worker_state=active:generation=2"));
         android.store(true, Ordering::SeqCst);
         let mut output = proxy_reader(&report, 2);
-        assert!(
-            report
-                .text()
-                .contains("active:generation=2:blocked=Center,VolumeUp,VolumeDown")
-        );
+        assert!(report.text().contains(
+            "active:generation=2:blocked=Center,VolumeUp,VolumeDown,Tracks,Assistant,Other"
+        ));
         thread::sleep(Duration::from_millis(100));
         source.emit(&volume_up(1));
         source.emit(&volume_up(0));

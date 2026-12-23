@@ -4,7 +4,7 @@ import { activeGeneration, applyCommand, blockedPresses, command, controls, desc
 
 const W = "/data/adb/modules/earkey_control/bin/earkey-worker";
 const base = `enrollments=1
-enrolled_evidence=xiaomi_pixelos_reforge20261110
+accessory=usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1
 control=center:Play or pause|Change track
 control=volume-up:Raise volume
 control=volume-down:Lower volume
@@ -27,7 +27,7 @@ const edit = (text, key, value) => text.replace(new RegExp(`^${key}=.*$`, "m"), 
 test("status states, reasons and recovery actions", () => {
   assert.deepEqual(describe(null).state, "Unsupported");
   assert.deepEqual(describe(parse(base)), { state: "Active", reason: "Blocking Center." });
-  assert.equal(describe(parse("enrollments=0\nenrolled_evidence=none\n")).action, "enroll");
+  assert.equal(describe(parse("enrollments=0\n")).action, "enroll");
   assert.equal(describe(parse("enrollments=1\npolicy=error:Io\n")).state, "Fault");
   assert.equal(describe(parse(edit(base, "restart_latch", "true"))).action, "clear-latch");
   const stopped = edit(base, "supervisor", "phase=Inactive(Paused)");
@@ -36,7 +36,7 @@ test("status states, reasons and recovery actions", () => {
   const disabled = edit(edit(base, "enabled", "false"), "worker", "state=disabled");
   assert.equal(describe(parse(disabled)).action, "enable");
   assert.equal(describe(parse(edit(base, "worker", "state=waiting_accessory"))).state, "Waiting for earphones");
-  assert.equal(describe(parse(edit(base, "worker", "state=unsupported_environment"))).state, "Unsupported");
+  assert.equal(describe(parse(edit(base, "worker", "state=needs_block_all"))).state, "Unsupported");
   assert.equal(describe(parse(edit(base, "worker", "state=disabled"))).state, "Discovering");
   assert.equal(describe(parse(edit(base, "worker", "state=active:generation=4:blocked=none"))).state, "Ready");
   assert.equal(describe(parse(edit(base, "worker", "state=fault:Stalled"))).reason, "Worker reported: fault:Stalled");
@@ -68,6 +68,8 @@ test("measured controls and saved groups", () => {
   assert.deepEqual(savedGroups(parse("profile_blocked_groups=Center,VolumeUp,VolumeDown")), [
     "center", "volume-up", "volume-down",
   ]);
+  const two = parse("profile_blocked_groups=VolumeUp,Other\nprofile_blocked_groups=Center,VolumeUp\n");
+  assert.deepEqual(savedGroups(two), ["center", "volume-up", "other"]);
 });
 
 test("the saved failure outlives the running service's last fault", () => {
@@ -101,6 +103,6 @@ test("operation results", () => {
   assert.equal(result("apply", "apply=ok:saved_generation:18446744073709551615\n").generation, "18446744073709551615");
   assert.equal(result("apply", "apply=ok:active\n").ok, false);
   assert.equal(result("pause", "pause=error:Store(Stale)\n").ok, false);
-  assert.equal(result("enroll", "enroll=ok:enrolled:xiaomi_pixelos_reforge20261110\n").ok, true);
+  assert.equal(result("enroll", "enroll=ok:enrolled:usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1\n").ok, true);
   assert.deepEqual(result("enroll", "sh: not found\n"), { ok: false, text: "sh: not found" });
 });

@@ -52,20 +52,20 @@ On `SYN_DROPPED`, the engine discards the partial frame and consumes through the
 [earkey-worker](../crates/earkey-worker) starts with a read-only inventory, `earkey_worker::inventory::scan`. It never opens an input device.
 
 - It walks `/sys/class/input/event*`, at most 64 nodes, and reads bounded UTF-8 attributes: the input name, `id/{bustype,vendor,product,version}`, the `ev`, `key` and `msc` capability bitmaps, and `properties`. Bitmaps are parsed as hex `unsigned long` words, most significant first.
-- USB HID identity is derived only from the measured shape `usb-device/interface/BBBB:VVVV:PPPP.N/input/inputM/eventN`. That gives the USB vendor, product and `bcdDevice`; the interface number and class; the HID bus, vendor and product from the collection name; the serial; and the interface driver. Any other shape yields no USB identity, so it cannot match a USB profile.
+- USB HID identity is derived only from the measured shape `usb-device/interface/BBBB:VVVV:PPPP.N/input/inputM/eventN`. That gives the USB vendor, product and `bcdDevice`; the interface number; and whether the same device has an audio interface. The interface must be HID class and driven by `usbhid`, and the HID IDs in the collection name must agree with the USB IDs. Anything else yields no USB identity, so it cannot be enrolled.
 - `is_virtual` means the node resolves under `/sys/devices/virtual`.
 - `/dev/input/eventN` must be a non-symlink character device whose device number equals the sysfs `dev` value. Its filesystem device, inode and character device form the `NodeInstance`.
 - Any node that cannot be fully observed fails the whole scan, so an unreadable duplicate cannot hide an ambiguity from the matcher.
 
-An `Observation` lends itself to the policy matcher as a `Candidate`. The caller supplies the key layout digest.
-
-`earkey_worker::environment` reads the pinned environment. The six properties `ro.product.model`, `ro.product.device`, `ro.build.version.sdk`, `ro.custom.version`, `ro.build.id` and `ro.build.version.incremental` come through bionic `__system_property_get`. The kernel release and build come from `/proc/version`. A missing, empty, control-character, possibly truncated (91-byte) or malformed value is an error, so an uncertain environment matches no evidence.
+An `Observation` lends itself to the policy matcher as a `Candidate`. `Accessory::from_candidate` decides whether it qualifies ([decision 0008](decisions/0008-enrolled-accessories.md)).
 
 `earkey_worker::device` (Linux and Android) opens `/dev/input/<event>` read-only with `O_NONBLOCK`, `O_NOFOLLOW` and close-on-exec. The opened descriptor's filesystem device, inode and character device must equal the inventoried `NodeInstance`. It then re-reads the input ID, name, event-type, key, MSC and property bitmaps with `EVIOCGID`, `EVIOCGNAME`, `EVIOCGBIT` and `EVIOCGPROP`. The result, combined with the inventory's USB ancestry, is the opened candidate for `Policy::revalidate`. `pressed_keys` reports `EVIOCGKEY` for the neutral-state check. Nothing here reads events or grabs.
 
-`earkey_worker::layout` hashes `system/usr/keylayout/Generic.kl` (a regular file of at most 64 KiB) with the pinned `sha2` crate. It treats a device-specific `.kl` or `.idc` (by vendor, product and version, or by canonical device name, in the ODM, vendor, system and data directories) as an override. A node with an override gets a digest that matches no evidence, so it cannot enroll or be targeted. `earkey_worker::proxy` implements the proxy described in [decision record 0004](decisions/0004-proxy-identity.md), which is Accepted:
+`earkey_worker::layout` reports whether Android picks a `.kl` or `.idc` for a node by its name. The proxy has its own name, so such a layout does not reach it, and the worker then runs only when every group is blocked.
+
+`earkey_worker::proxy` implements the proxy described in [decision record 0004](decisions/0004-proxy-identity.md), which is Accepted:
 - It opens `/dev/uinput`, which must be character device 10:223, and copies only bus, vendor, product and version into `UI_DEV_SETUP`, with the fixed name `EarKey Control proxy`.
-- It sets `EV_KEY` with only the given measured keys and `EV_MSC` with `MSC_SCAN`. It never sets `EV_REP`.
+- It sets `EV_KEY` with only the enrolled accessory's keys and `EV_MSC` with `MSC_SCAN`. It never sets `EV_REP`.
 - It reads the device name through `UI_GET_SYSNAME`, and `Drop` issues `UI_DEV_DESTROY`.
 - `wait_ready` waits within a deadline for exactly one `eventN` under the proxy's sysfs directory, a `/dev/input/eventN` character node with that device number, and a descriptor on it held by `system_server`.
 
@@ -73,36 +73,27 @@ An `Observation` lends itself to the policy matcher as a `Candidate`. The caller
 - `NativeSource` reads whole native `input_event` records from the opened non-blocking node, rejecting a partial record, and answers key-state queries with `EVIOCGKEY`.
 - `ProxySink` writes whole records to the proxy. Timestamps are zero, and uinput stamps them on write.
 - `run` takes the `EVIOCGRAB` grab only once the proxy exists. A blocked key that is already down is released for Android on the physical node first. The grab counts only if no press was queued around it and no key is down after it; otherwise `run` releases it and retries a bounded number of times. It returns `NotNeutral` if an allowed key is down or the retries run out.
-- It then drives the engine with `poll`, bounded by the engine deadline, a tick and, for the diagnostic sessions only, a 15-minute session limit. It calls `progress` with a strictly increasing counter from the loop itself, including idle waits, and stops as soon as the stop flag is set.
+- It then drives the engine with `poll`, bounded by the engine deadline, a tick and an optional session limit, which only tests use. It calls `progress` with a strictly increasing counter from the loop itself, including idle waits, and stops as soon as the stop flag is set.
 - On every exit, it writes key-up and report records for every key the engine may have forwarded, then releases the grab.
-- It fills a `Tally` with the key records read from the physical node and written to the proxy, by code and value, and the number of keys released at cleanup. The passthrough worker reports these counts; it never logs individual events or timestamps.
+- It fills a `Tally` with the key records read from the physical node and written to the proxy, by code and value, and the number of keys released at cleanup. The worker reports these counts; it never logs individual events or timestamps.
 
-`earkey_worker::session` connects the pieces. `earkey-worker passthrough` is the supervised child:
-1. It repeats the pause and `stay-inactive` gate check before opening anything.
-2. It acquires the revalidated read-only node through `check::acquire`.
-3. It creates the proxy, waits for Android readiness, and sends the started frame.
-4. It forwards with progress frames from the loop until `SIGTERM` sets its stop flag.
-5. It writes a short `worker_*` report to stderr.
-
-`passthrough [selection]` and `supervise <10-600> [selection]` take an optional selection: `passthrough` (the default), `block-all` (every measured control of the selected evidence), or a comma list of distinct `center`, `volume-up` and `volume-down`. The worker passes the blocked groups to the engine, which assigns each press its decision and keeps it through repeat and release. The worker also reports `worker_blocked_groups` and `worker_blocked_effects`, the evidence's observed and reported effects for those groups, including Center's shared playback, assistant and call actions. `earkey-worker supervise <10-600>` takes `supervisor.lock` in the private store and runs the state machine over the process adapter and the store-backed gate. The initial production deadlines are start 20 s, progress 1 s, pause 1 s, kill 2 s and restart 5 s, with a 250 ms engine stall limit and a 100 ms loop tick. These were chosen from the drill and v14 measurements and are not yet fault-tested on the phone. At the session deadline it closes the gate, measures the orderly stop, and reports the actions, phase and faults. A latch write is reported as a failure, never persisted. Because the gate is re-read on every step, creating the `stay-inactive` marker stops a running session. The process adapter passes the supervisor's stderr to the worker for its report.
-
-The reference evidence `xiaomi_pixelos20261107` pins the Stage 1 environment, including kernel `4.14.357-openela-VantomKernel`. After the maintainer installed the reforge kernel, a read-only [revalidation](discovery/reforge-revalidation-2026-11-10.md) found the accessory unchanged. `xiaomi_pixelos_reforge20261110` pins the new kernel with the same identity and capability rules. The kernel must be read from `/proc/version`, because `uname -r` on this kernel is spoofed to the old name, and the ROM comes from `ro.custom.version`.
+`earkey_worker::session` holds the production deadlines and the daemon. The deadlines are start 20 s, progress 1 s, pause 1 s, kill 2 s and restart 5 s, with a 250 ms engine stall limit and a 100 ms loop tick. They were chosen from the drill and v14 measurements.
 
 ## Root control commands
 
 `earkey_worker::control` implements the first root command operations ([Stage 6 plan](stage-6-plan.md)), exposed as `earkey-worker enroll | status | apply <selection> [enable|disable] | enable | disable | pause | resume | disable-next-boot | enable-next-boot`:
-- `enroll` selects the reviewed evidence by environment, hashes `Generic.kl`, scans the inventory, and enrolls only the single candidate without a layout override for which `VerifiedEnrollment::from_observation` succeeds. Zero or several candidates are refused.
+- `enroll` scans the inventory and enrolls every input that qualifies. Without one, it reports the first check each input failed. Two inputs with the same ID are refused.
 - `apply` saves a policy at the current generation with one enabled profile per enrollment. `block-all` uses the `block_all` preset; other selections use `custom` with the listed groups. The current recovery state is preserved, because ordinary saves cannot change it. `enable` and `disable` change only the master enabled state.
 - `pause`, `resume`, `disable-next-boot` and `enable-next-boot` use the dedicated recovery operations.
-- `status` reports the enrollment count and evidence, the `stay-inactive` marker, the saved generation, enabled, paused, boot-disabled, the restart latch, and blocked groups per profile, never serials.
+- `status` reports the enrollment count and accessory IDs, each available control with its effects, the `stay-inactive` marker, the saved generation, enabled, paused, boot-disabled, the restart latch, and blocked groups per profile.
 
 Each write reports the saved generation only. The active generation needs the worker's acknowledgment in a later increment. `Store::open_dir` provides the same checks over a directory owned by the effective user, for host tests.
 
 ## Production worker loop
 
-`earkey-worker run` ([Stage 6 plan](stage-6-plan.md)) is the long-running child the supervisor daemon will start. It re-checks the gate before opening anything, computes the `Generic.kl` digest once, sends the started frame, and sends a strictly increasing progress counter on every pass and during forwarding. Each pass:
+`earkey-worker run` ([Stage 6 plan](stage-6-plan.md)) is the long-running child the supervisor daemon will start. It re-checks the gate before opening anything, sends the started frame, and sends a strictly increasing progress counter on every pass and during forwarding. Each pass:
 1. Loads the enrollments and the policy verified against them. It waits while the policy is unreadable (`policy:…`), disabled (`disabled`), or paused, boot-disabled or latched (`recovery_inactive`).
-2. Scans the inventory, marks layout overrides, and asks `Policy::targets`. It waits if there is no target (`waiting_accessory`) or the targets are refused (`refused:…`). Only the first target is used for now.
+2. Scans the inventory and asks `Policy::targets`. It waits if there is no target (`waiting_accessory`) or the targets are refused (`refused:…`). It also waits if the accessory's layout only works with every group blocked (`needs_block_all`). Only the first target is used for now.
 3. Opens the target, revalidates it against the descriptor and a fresh inventory, and requires no allowed key down (`not_neutral`).
 4. Creates the decision-0004 proxy, waits for readiness, and forwards with the policy's blocked groups for that profile (`active:generation=N:blocked=…`). The session has no time limit.
 

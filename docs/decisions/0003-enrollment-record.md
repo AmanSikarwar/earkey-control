@@ -1,6 +1,6 @@
 # Enrollment record decision
 
-Date: 10 November 2026. Status: **Accepted.** The maintainer asked for the enrollment source to be worked out and accepted this record on 10 November 2026. Acceptance does not authorize device access or enrollment on the phone.
+Date: 10 November 2026. Status: **Accepted, replaced by [decision 0008](0008-enrolled-accessories.md).** The maintainer asked for the enrollment source to be worked out and accepted this record on 10 November 2026. Acceptance does not authorize device access or enrollment on the phone.
 
 ## Context
 

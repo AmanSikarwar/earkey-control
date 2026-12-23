@@ -3,7 +3,7 @@
 //! Run in the documented container with `--device /dev/uinput`; never on the phone.
 
 use earkey_engine::Event;
-use earkey_policy::identity::{Evidence, Group, LinuxKey, NodeInstance};
+use earkey_policy::identity::{Group, LinuxKey, NodeInstance};
 use earkey_worker::device::Opened;
 use earkey_worker::forward::{End, Limits, Tally, emit, run};
 use earkey_worker::inventory::Observation;
@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 
 const INPUT_ID: [u16; 4] = [3, 0x20, 0x0b21, 0x0201];
 const KEYS: [LinuxKey; 3] = [LinuxKey(0x72), LinuxKey(0x73), LinuxKey(0xa4)];
-const EVIDENCE: Evidence = Evidence::XiaomiPixelosReforge20261110;
 const CENTER_SCAN: i32 = 0x000c_00cd;
 const LIMITS: Limits = Limits {
     stall: Duration::from_millis(100),
@@ -94,9 +93,7 @@ fn observation(event: &str, path: &Path) -> Observation {
             inode: metadata.ino(),
             character_device: metadata.rdev(),
         },
-        usb_hid: None,
-        usb_serial: None,
-        usb_driver: None,
+        usb: None,
         is_virtual: true,
         input_id: INPUT_ID,
         name: String::new(),
@@ -163,7 +160,7 @@ fn passthrough_forwards_exactly_and_grab_hides_the_source() {
             run(
                 &opened,
                 &proxy,
-                EVIDENCE,
+                &KEYS,
                 &[],
                 LIMITS,
                 &stop,
@@ -234,7 +231,7 @@ fn stop_during_a_held_key_releases_it_on_the_proxy() {
             run(
                 &opened,
                 &proxy,
-                EVIDENCE,
+                &KEYS,
                 &[],
                 LIMITS,
                 &stop,
@@ -280,7 +277,7 @@ fn a_key_held_at_grab_time_abandons_the_session() {
         run(
             &opened,
             &proxy,
-            EVIDENCE,
+            &KEYS,
             &[],
             LIMITS,
             &stop,
@@ -322,7 +319,7 @@ fn a_removed_source_reports_its_fault_after_releasing_held_keys() {
             run(
                 &opened,
                 &proxy,
-                EVIDENCE,
+                &KEYS,
                 &[],
                 LIMITS,
                 &stop,
@@ -368,7 +365,7 @@ fn blocked_groups_are_read_but_not_forwarded() {
             run(
                 &opened,
                 &proxy,
-                EVIDENCE,
+                &KEYS,
                 &[Group::Center],
                 LIMITS,
                 &stop,
@@ -420,7 +417,7 @@ fn a_session_limit_ends_an_idle_session() {
     let end = run(
         &opened,
         &proxy,
-        EVIDENCE,
+        &KEYS,
         &[],
         Limits {
             session: Some(Duration::from_millis(100)),
@@ -455,7 +452,7 @@ fn a_shorted_blocked_key_is_released_for_android_and_then_hidden() {
             run(
                 &opened,
                 &proxy,
-                EVIDENCE,
+                &KEYS,
                 &[Group::Center],
                 LIMITS,
                 &AtomicBool::new(false),
@@ -527,7 +524,7 @@ fn a_storm_of_blocked_presses_neither_leaks_nor_faults() {
             run(
                 &opened,
                 &proxy,
-                EVIDENCE,
+                &KEYS,
                 &[Group::Center],
                 LIMITS,
                 &stop,

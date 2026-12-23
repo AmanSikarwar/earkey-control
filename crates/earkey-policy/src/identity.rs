@@ -1,115 +1,142 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Evidence {
-    XiaomiPixelos20261107,
-    /// The same accessory re-measured on the reforge kernel; see the 10 November revalidation.
-    XiaomiPixelosReforge20261110,
-    /// The same accessory on the updated reforge kernel; see the 11 November revalidation.
-    XiaomiPixelosReforge20261111,
-}
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct LinuxKey(pub u16);
 
+/// Buttons that are blocked together.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Group {
     Center,
     VolumeUp,
     VolumeDown,
+    Tracks,
+    Assistant,
+    Call,
+    Other,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LinuxKey(pub u16);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HidUsage {
-    pub page: u16,
-    pub usage: u16,
+mod key {
+    pub const MUTE: u16 = 113;
+    pub const VOLUMEDOWN: u16 = 114;
+    pub const VOLUMEUP: u16 = 115;
+    pub const PAUSE: u16 = 119;
+    pub const MENU: u16 = 139;
+    pub const EJECTCD: u16 = 161;
+    pub const NEXTSONG: u16 = 163;
+    pub const PLAYPAUSE: u16 = 164;
+    pub const PREVIOUSSONG: u16 = 165;
+    pub const STOPCD: u16 = 166;
+    pub const RECORD: u16 = 167;
+    pub const REWIND: u16 = 168;
+    pub const PHONE: u16 = 169;
+    pub const PLAYCD: u16 = 200;
+    pub const PAUSECD: u16 = 201;
+    pub const PLAY: u16 = 207;
+    pub const FASTFORWARD: u16 = 208;
+    pub const BASSBOOST: u16 = 209;
+    pub const MEDIA: u16 = 226;
+    pub const UNKNOWN: u16 = 240;
+    pub const MICMUTE: u16 = 248;
+    pub const SLOW: u16 = 409;
+    pub const SHUFFLE: u16 = 410;
+    pub const MEDIA_REPEAT: u16 = 439;
+    pub const PICKUP_PHONE: u16 = 445;
+    pub const HANGUP_PHONE: u16 = 446;
+    pub const VOICECOMMAND: u16 = 582;
+    pub const ASSISTANT: u16 = 583;
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AndroidKey {
-    MediaPlayPause,
-    VolumeUp,
-    VolumeDown,
+impl Group {
+    pub const ALL: [Self; 7] = [
+        Self::Center,
+        Self::VolumeUp,
+        Self::VolumeDown,
+        Self::Tracks,
+        Self::Assistant,
+        Self::Call,
+        Self::Other,
+    ];
+
+    /// The group of a key that earphones may carry. Any other key marks a device to leave alone.
+    pub fn of(key: LinuxKey) -> Option<Self> {
+        Some(match key.0 {
+            key::PLAYPAUSE
+            | key::MEDIA
+            | key::PLAY
+            | key::PLAYCD
+            | key::PAUSE
+            | key::PAUSECD
+            | key::STOPCD => Self::Center,
+            key::VOLUMEUP => Self::VolumeUp,
+            key::VOLUMEDOWN => Self::VolumeDown,
+            key::NEXTSONG | key::PREVIOUSSONG | key::FASTFORWARD | key::REWIND => Self::Tracks,
+            key::VOICECOMMAND | key::ASSISTANT => Self::Assistant,
+            key::PHONE | key::PICKUP_PHONE | key::HANGUP_PHONE | key::MICMUTE => Self::Call,
+            key::MUTE
+            | key::MENU
+            | key::EJECTCD
+            | key::RECORD
+            | key::BASSBOOST
+            | key::UNKNOWN
+            | key::SLOW
+            | key::SHUFFLE
+            | key::MEDIA_REPEAT => Self::Other,
+            _ => return None,
+        })
+    }
+
+    /// Name used by commands and status output.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Center => "center",
+            Self::VolumeUp => "volume-up",
+            Self::VolumeDown => "volume-down",
+            Self::Tracks => "tracks",
+            Self::Assistant => "assistant",
+            Self::Call => "call",
+            Self::Other => "other",
+        }
+    }
+
+    /// What Android can do with these buttons, and therefore what blocking them stops.
+    pub fn effects(self) -> &'static [&'static str] {
+        match self {
+            Self::Center => &[
+                "Play or pause",
+                "Change track",
+                "Open assistant and wake screen",
+                "Answer or end cellular call",
+                "Mute or unmute an ongoing call",
+                "Reject an incoming call",
+            ],
+            Self::VolumeUp => &[
+                "Raise volume",
+                "Show volume panel",
+                "Silence an incoming ringtone",
+            ],
+            Self::VolumeDown => &[
+                "Lower volume",
+                "Show volume panel",
+                "Silence an incoming ringtone",
+            ],
+            Self::Tracks => &["Next or previous track", "Fast forward or rewind"],
+            Self::Assistant => &["Open assistant and wake screen"],
+            Self::Call => &["Answer or end a call", "Mute the microphone"],
+            Self::Other => &["Mute, menu and any other button on these earphones"],
+        }
+    }
 }
 
-pub struct Control {
-    pub group: Group,
-    pub linux: LinuxKey,
-    pub hid: HidUsage,
-    pub android: AndroidKey,
-    pub label: &'static str,
-    pub observed_effects: &'static [&'static str],
-    pub reported_effects: &'static [&'static str],
-}
-
-const CONTROLS: [Control; 3] = [
-    Control {
-        group: Group::Center,
-        linux: LinuxKey(0x00a4),
-        hid: HidUsage {
-            page: 0x000c,
-            usage: 0x00cd,
-        },
-        android: AndroidKey::MediaPlayPause,
-        label: "Center (playback, tracks, assistant and calls)",
-        observed_effects: &[
-            "Play or pause",
-            "Change track",
-            "Open assistant and wake screen",
-            "Answer or end cellular call",
-        ],
-        reported_effects: &["Mute or unmute an ongoing call", "Reject an incoming call"],
-    },
-    Control {
-        group: Group::VolumeUp,
-        linux: LinuxKey(0x0073),
-        hid: HidUsage {
-            page: 0x000c,
-            usage: 0x00e9,
-        },
-        android: AndroidKey::VolumeUp,
-        label: "Volume Up",
-        observed_effects: &["Raise volume", "Show volume panel"],
-        reported_effects: &["Silence an incoming ringtone"],
-    },
-    Control {
-        group: Group::VolumeDown,
-        linux: LinuxKey(0x0072),
-        hid: HidUsage {
-            page: 0x000c,
-            usage: 0x00ea,
-        },
-        android: AndroidKey::VolumeDown,
-        label: "Volume Down",
-        observed_effects: &["Lower volume", "Show volume panel"],
-        reported_effects: &["Silence an incoming ringtone"],
-    },
-];
-
-#[derive(Eq, PartialEq)]
-pub struct Environment<'a> {
-    pub model: &'a str,
-    pub device: &'a str,
-    pub api: u32,
-    pub rom: &'a str,
-    pub build_id: &'a str,
-    pub incremental: &'a str,
-    pub kernel_release: &'a str,
-    pub kernel_build: &'a str,
-}
-
+/// USB identity of a node driven by `usbhid`, from its ancestors in sysfs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UsbHid {
     pub vendor: u16,
     pub product: u16,
     pub revision: u16,
     pub interface: u8,
-    pub interface_class: u8,
-    pub hid_bus: u16,
-    pub hid_vendor: u16,
-    pub hid_product: u16,
+    /// The same USB device also has an audio interface.
+    pub audio: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,187 +146,144 @@ pub struct NodeInstance {
     pub character_device: u64,
 }
 
-// These are complete inventory observations. Missing observations cannot match.
+/// A complete observation of one input node. A missing observation cannot match.
 pub struct Candidate<'a> {
     pub instance: NodeInstance,
-    pub usb_hid: Option<UsbHid>,
-    pub usb_serial: Option<&'a str>,
-    pub usb_driver: Option<&'a str>,
+    pub usb: Option<UsbHid>,
     pub is_virtual: bool,
     pub input_id: [u16; 4],
     pub name: &'a str,
-    pub layout_sha256: &'a str,
     pub event_types: &'a [u16],
     pub keys: &'a [LinuxKey],
     pub misc: &'a [u16],
     pub properties: &'a [u16],
 }
 
-const REFERENCE_ENV: Environment<'static> = Environment {
-    model: "M2101K6P",
-    device: "sweetin",
-    api: 37,
-    rom: "PixelOS_sweet-17.0-20261030-2116",
-    build_id: "CP2A.260605.016",
-    incremental: "1793394994",
-    kernel_release: "4.14.357-openela-VantomKernel",
-    kernel_build: "#1 SMP PREEMPT Sun Oct 11 07:45:56 UTC 2026",
-};
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Transport {
+    Usb { revision: u16, interface: u8 },
+}
 
-const REFORGE_ENV: Environment<'static> = Environment {
-    kernel_release: "4.14.357-reforge-g9b21e3df6c0a",
-    kernel_build: "#2 SMP PREEMPT Mon Nov 9 19:36:49 WIB 2026",
-    ..REFERENCE_ENV
-};
+const BUS_USB: u16 = 3;
+const MAX_NAME: usize = 256;
 
-const REFORGE_UPDATED_ENV: Environment<'static> = Environment {
-    kernel_release: "4.14.357-reforge-gc216b1fe2466",
-    kernel_build: "#2 SMP PREEMPT Tue Nov 10 05:21:32 UTC 2026",
-    ..REFERENCE_ENV
-};
-
-const REFERENCE_USB: UsbHid = UsbHid {
-    vendor: 0x0020,
-    product: 0x0b21,
-    revision: 0x0100,
-    interface: 3,
-    interface_class: 3,
-    hid_bus: 3,
-    hid_vendor: 0x0020,
-    hid_product: 0x0b21,
-};
-
-const REFERENCE_KEYS: [LinuxKey; 8] = [
-    LinuxKey(0x71),
-    LinuxKey(0x72),
-    LinuxKey(0x73),
-    LinuxKey(0x8b),
-    LinuxKey(0xa3),
-    LinuxKey(0xa4),
-    LinuxKey(0xa5),
-    LinuxKey(0x246),
-];
-
-impl Evidence {
-    pub fn controls(self) -> &'static [Control] {
-        &CONTROLS
+impl Transport {
+    fn of(device: &Candidate<'_>) -> Result<Self, &'static str> {
+        if device.is_virtual {
+            return Err("virtual");
+        }
+        let usb = device.usb.ok_or("not_usb")?;
+        if device.input_id[..3] != [BUS_USB, usb.vendor, usb.product] {
+            return Err("input_id");
+        }
+        if !usb.audio {
+            return Err("no_audio");
+        }
+        Ok(Self::Usb {
+            revision: usb.revision,
+            interface: usb.interface,
+        })
     }
+}
 
-    /// Complete key capability set for this evidence, including unmapped keys.
-    pub fn advertised_keys(self) -> &'static [LinuxKey] {
-        &REFERENCE_KEYS
-    }
+/// One enrolled earphone input: which node it is and which buttons it has.
+///
+/// It is created only from a live observation or read back from the enrollment
+/// store, so policy JSON cannot introduce one. It identifies a model, not a unit.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accessory {
+    transport: Transport,
+    input_id: [u16; 4],
+    name: String,
+    keys: Vec<LinuxKey>,
+}
 
-    /// Compares the device and API level. The ROM and kernel are recorded but not pinned.
-    pub fn matches_environment(self, environment: &Environment<'_>) -> bool {
-        let pinned = match self {
-            Self::XiaomiPixelos20261107 => REFERENCE_ENV,
-            Self::XiaomiPixelosReforge20261110 => REFORGE_ENV,
-            Self::XiaomiPixelosReforge20261111 => REFORGE_UPDATED_ENV,
+impl Accessory {
+    /// Accepts a wired earphone input that carries only earphone buttons.
+    /// The error names the first check that failed.
+    pub fn from_candidate(device: &Candidate<'_>) -> Result<Self, &'static str> {
+        let accessory = Self {
+            transport: Transport::of(device)?,
+            input_id: device.input_id,
+            name: device.name.to_owned(),
+            keys: device.keys.to_vec(),
         };
-        Environment {
-            rom: environment.rom,
-            build_id: environment.build_id,
-            incremental: environment.incremental,
-            kernel_release: environment.kernel_release,
-            kernel_build: environment.kernel_build,
-            ..pinned
-        } == *environment
-    }
-
-    pub(crate) fn matches_identity(self, serial: &str, device: &Candidate<'_>) -> bool {
-        device.usb_serial == Some(serial) && self.identity_mismatch(device).is_none()
-    }
-
-    pub(crate) fn matches_capabilities(self, device: &Candidate<'_>) -> bool {
-        self.capability_mismatch(device).is_none()
-    }
-
-    fn identity_mismatch(self, device: &Candidate<'_>) -> Option<&'static str> {
-        [
-            (device.is_virtual, "virtual"),
-            (device.usb_driver != Some("usbhid"), "driver"),
-            (device.usb_hid.as_ref() != Some(&REFERENCE_USB), "usb"),
-            (device.input_id != [3, 0x0020, 0x0b21, 0x0201], "input_id"),
-            (device.name != "Generic Xiaomi Type-C Earphones 1", "name"),
-        ]
-        .into_iter()
-        .find_map(|(bad, reason)| bad.then_some(reason))
-    }
-
-    fn capability_mismatch(self, device: &Candidate<'_>) -> Option<&'static str> {
-        [
-            (
-                device.layout_sha256
-                    != "4d28d904e72ea3beb4d32d73437cf9e7f1ed297a436d51d53b1a248a5cd5f773",
-                "layout",
-            ),
-            (device.event_types != [0, 1, 4], "event_types"),
-            (device.keys != self.advertised_keys(), "keys"),
-            (device.misc != [4], "misc"),
-            (!device.properties.is_empty(), "properties"),
-        ]
-        .into_iter()
-        .find_map(|(bad, reason)| bad.then_some(reason))
-    }
-
-    /// The first enrollment check a live candidate fails, as a label without identifiers.
-    pub fn mismatch(
-        self,
-        environment: &Environment<'_>,
-        device: &Candidate<'_>,
-    ) -> Option<&'static str> {
-        if !self.matches_environment(environment) {
-            return Some("environment");
+        if !matches!(device.event_types, [0, 1] | [0, 1, 4]) {
+            return Err("event_types");
         }
-        if !device.usb_serial.is_some_and(valid_serial) {
-            return Some("serial");
+        if !matches!(device.misc, [] | [4]) {
+            return Err("misc");
         }
-        self.identity_mismatch(device)
-            .or_else(|| self.capability_mismatch(device))
-    }
-}
-
-// Only the trusted enrollment path may supply these. Policy JSON cannot create one.
-pub struct VerifiedEnrollment<'a> {
-    evidence: Evidence,
-    serial: &'a str,
-}
-
-impl<'a> VerifiedEnrollment<'a> {
-    /// Use only with a serial taken from an independently reviewed measurement.
-    /// This constructor validates the serial format and relies on the caller for provenance.
-    pub fn from_reviewed_measurement(evidence: Evidence, serial: &'a str) -> Option<Self> {
-        valid_serial(serial).then_some(Self { evidence, serial })
+        if !device.properties.is_empty() {
+            return Err("properties");
+        }
+        accessory.check()?;
+        Ok(accessory)
     }
 
-    /// Enrolls the serial of a live candidate that matches the reviewed evidence's
-    /// environment, identity and capabilities. This is the enrollment command's only source.
-    pub fn from_observation(
-        evidence: Evidence,
-        environment: &Environment<'_>,
-        candidate: &Candidate<'a>,
-    ) -> Option<Self> {
-        let serial = candidate.usb_serial?;
-        evidence
-            .mismatch(environment, candidate)
-            .is_none()
-            .then_some(Self { evidence, serial })
+    /// The accessory that schema 1 enrollments measured.
+    pub(crate) fn schema_1() -> Self {
+        Self {
+            transport: Transport::Usb {
+                revision: 0x0100,
+                interface: 3,
+            },
+            input_id: [BUS_USB, 0x0020, 0x0b21, 0x0201],
+            name: "Generic Xiaomi Type-C Earphones 1".into(),
+            keys: [0x71, 0x72, 0x73, 0x8b, 0xa3, 0xa4, 0xa5, 0x246]
+                .map(LinuxKey)
+                .to_vec(),
+        }
     }
 
-    pub fn evidence(&self) -> Evidence {
-        self.evidence
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if self.name.len() > MAX_NAME || self.name.chars().any(char::is_control) {
+            return Err("name");
+        }
+        if self.keys.is_empty() {
+            return Err("no_buttons");
+        }
+        if !self.keys.is_sorted_by(|a, b| a < b)
+            || self.keys.iter().any(|&key| Group::of(key).is_none())
+        {
+            return Err("other_keys");
+        }
+        Ok(())
     }
 
-    pub fn serial(&self) -> &'a str {
-        self.serial
+    /// Names this input in policy and status output. It holds no serial number.
+    pub fn id(&self) -> String {
+        let [_, vendor, product, version] = self.input_id;
+        let Transport::Usb {
+            revision,
+            interface,
+        } = self.transport;
+        format!(
+            "usb:{vendor:04x}:{product:04x}:{version:04x}:{revision:04x}:{interface}:{}",
+            self.name
+        )
     }
 
-    pub(crate) fn matches(&self, evidence: Evidence, serial: &str) -> bool {
-        self.evidence == evidence && self.serial == serial
+    pub fn keys(&self) -> &[LinuxKey] {
+        &self.keys
     }
-}
 
-fn valid_serial(serial: &str) -> bool {
-    !serial.trim().is_empty() && serial.len() <= 128 && !serial.chars().any(char::is_control)
+    /// The groups that have at least one button on this input.
+    pub fn groups(&self) -> impl Iterator<Item = Group> {
+        Group::ALL
+            .into_iter()
+            .filter(|group| self.keys.iter().any(|&key| Group::of(key) == Some(*group)))
+    }
+
+    pub(crate) fn matches_identity(&self, device: &Candidate<'_>) -> bool {
+        Transport::of(device) == Ok(self.transport)
+            && device.input_id == self.input_id
+            && device.name == self.name
+    }
+
+    pub(crate) fn matches_capabilities(&self, device: &Candidate<'_>) -> bool {
+        Self::from_candidate(device).as_ref() == Ok(self)
+    }
 }

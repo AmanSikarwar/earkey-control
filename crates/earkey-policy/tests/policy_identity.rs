@@ -1,22 +1,15 @@
-use earkey_policy::identity::{
-    AndroidKey, Candidate, Environment, Evidence, Group, HidUsage, LinuxKey, NodeInstance, UsbHid,
-    VerifiedEnrollment,
-};
+use earkey_policy::identity::{Accessory, Candidate, Group, LinuxKey, NodeInstance, UsbHid};
 use earkey_policy::policy::{MAX_POLICY_BYTES, MatchError, Policy, PolicyError};
 use serde_json::{Value, json};
 
-const SERIAL: &str = "SYNTHETIC-ENROLLMENT";
-const EVIDENCE: Evidence = Evidence::XiaomiPixelos20261107;
 const REQUEST: &str = include_str!("../../../tests/fixtures/identity/reference-policy.json");
-const ENVIRONMENT: Environment<'static> = Environment {
-    model: "M2101K6P",
-    device: "sweetin",
-    api: 37,
-    rom: "PixelOS_sweet-17.0-20261030-2116",
-    build_id: "CP2A.260605.016",
-    incremental: "1793394994",
-    kernel_release: "4.14.357-openela-VantomKernel",
-    kernel_build: "#1 SMP PREEMPT Sun Oct 11 07:45:56 UTC 2026",
+const SCHEMA_1: &str = include_str!("../../../tests/fixtures/identity/schema-1-policy.json");
+const USB: UsbHid = UsbHid {
+    vendor: 0x20,
+    product: 0x0b21,
+    revision: 0x0100,
+    interface: 3,
+    audio: true,
 };
 
 fn earphones(inode: u64) -> Candidate<'static> {
@@ -26,41 +19,32 @@ fn earphones(inode: u64) -> Candidate<'static> {
             inode,
             character_device: 200,
         },
-        usb_hid: Some(UsbHid {
-            vendor: 32,
-            product: 2849,
-            revision: 256,
-            interface: 3,
-            interface_class: 3,
-            hid_bus: 3,
-            hid_vendor: 32,
-            hid_product: 2849,
-        }),
-        usb_serial: Some(SERIAL),
-        usb_driver: Some("usbhid"),
+        usb: Some(USB),
         is_virtual: false,
-        input_id: [3, 32, 2849, 513],
+        input_id: [3, 0x20, 0x0b21, 0x0201],
         name: "Generic Xiaomi Type-C Earphones 1",
-        layout_sha256: "4d28d904e72ea3beb4d32d73437cf9e7f1ed297a436d51d53b1a248a5cd5f773",
         event_types: &[0, 1, 4],
         keys: &[
-            LinuxKey(113),
-            LinuxKey(114),
-            LinuxKey(115),
-            LinuxKey(139),
-            LinuxKey(163),
-            LinuxKey(164),
-            LinuxKey(165),
-            LinuxKey(582),
+            LinuxKey(0x71),
+            LinuxKey(0x72),
+            LinuxKey(0x73),
+            LinuxKey(0x8b),
+            LinuxKey(0xa3),
+            LinuxKey(0xa4),
+            LinuxKey(0xa5),
+            LinuxKey(0x246),
         ],
         misc: &[4],
         properties: &[],
     }
 }
 
+fn enrolled() -> Accessory {
+    Accessory::from_candidate(&earphones(1)).unwrap()
+}
+
 fn parse(bytes: &[u8]) -> Result<Policy, PolicyError> {
-    let enrollment = VerifiedEnrollment::from_reviewed_measurement(EVIDENCE, SERIAL).unwrap();
-    Policy::parse(bytes, &[enrollment])
+    Policy::parse(bytes, &[enrolled()])
 }
 
 fn with_edit(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
@@ -100,8 +84,8 @@ fn strict_schema_rejects_malformed_or_ambiguous_json() {
         Some(PolicyError::Oversized)
     );
     assert_eq!(
-        parse(&with_edit(|p| p["schema_version"] = json!(2))).err(),
-        Some(PolicyError::UnsupportedSchema(2)),
+        parse(&with_edit(|p| p["schema_version"] = json!(3))).err(),
+        Some(PolicyError::UnsupportedSchema(3)),
     );
 }
 
@@ -113,7 +97,7 @@ fn policy_cannot_create_or_widen_an_enrollment() {
     );
     assert_eq!(
         parse(&with_edit(
-            |p| p["profiles"][0]["usb_serial"] = json!("OTHER-SERIAL")
+            |p| p["profiles"][0]["accessory"] = json!("usb:0020:0b21:0201:0100:3:Other")
         ))
         .err(),
         Some(PolicyError::UnverifiedProfile),
@@ -126,7 +110,7 @@ fn policy_cannot_create_or_widen_an_enrollment() {
         Some(PolicyError::DuplicateProfile),
     );
     for selection in [
-        json!(["assistant"]),
+        json!(["everything"]),
         json!(["call_mute"]),
         json!([164]),
         json!([786637]),
@@ -159,203 +143,291 @@ fn policy_cannot_create_or_widen_an_enrollment() {
 }
 
 #[test]
-fn controls_distinguish_namespaces_and_disclose_shared_effects() {
-    let policy = parse(REQUEST.as_bytes()).unwrap();
-    let controls: Vec<_> = policy.blocked_controls(0).collect();
-    assert_eq!(controls.len(), 1);
-    let center = controls[0];
-    assert_eq!(center.group, Group::Center);
-    assert_eq!(center.linux, LinuxKey(164));
+fn schema_1_policies_keep_their_settings_for_the_measured_model() {
+    let upgraded = parse(SCHEMA_1.as_bytes()).unwrap();
     assert_eq!(
-        center.hid,
-        HidUsage {
-            page: 12,
-            usage: 205
-        }
+        upgraded.to_json(),
+        parse(REQUEST.as_bytes()).unwrap().to_json()
     );
-    assert_eq!(center.android, AndroidKey::MediaPlayPause);
-    assert!(
-        center
-            .observed_effects
-            .contains(&"Open assistant and wake screen")
-    );
-    assert!(
-        center
-            .observed_effects
-            .contains(&"Answer or end cellular call")
-    );
-    assert!(
-        center
-            .reported_effects
-            .contains(&"Mute or unmute an ongoing call")
-    );
-    assert!(center.reported_effects.contains(&"Reject an incoming call"));
 
+    let mut value: Value = serde_json::from_str(SCHEMA_1).unwrap();
+    value["generation"] = json!(69);
+    value["preset"] = json!("block_all");
+    value["profiles"][0]["evidence"] = json!("xiaomi_pixelos_reforge20261111");
+    value["profiles"][0]["blocked_groups"] = json!([]);
+    value["recovery"]["paused"] = json!(true);
+    value["recovery"]["latch"] = json!("restart_limit");
+    let upgraded = parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    assert_eq!(upgraded.generation(), 69);
+    assert!(upgraded.enabled() && upgraded.recovery().paused);
+    assert_eq!(
+        upgraded.blocked_groups(0),
+        enrolled().groups().collect::<Vec<_>>()
+    );
+    let saved: Value = serde_json::from_slice(&upgraded.to_json()).unwrap();
+    assert_eq!(saved["schema_version"], json!(2));
+    assert_eq!(saved["recovery"], value["recovery"]);
+
+    let mut two: Value = serde_json::from_str(SCHEMA_1).unwrap();
+    let mut second = two["profiles"][0].clone();
+    second["usb_serial"] = json!("ANOTHER-UNIT");
+    second["blocked_groups"] = json!(["center", "volume_up"]);
+    two["profiles"].as_array_mut().unwrap().push(second);
+    let merged = parse(&serde_json::to_vec(&two).unwrap()).unwrap();
+    assert_eq!(merged.profile_count(), 1);
+    assert_eq!(merged.blocked_groups(0), [Group::Center, Group::VolumeUp]);
+
+    two["profiles"][0]["evidence"] = json!("some_other_phone");
+    assert!(parse(&serde_json::to_vec(&two).unwrap()).is_err());
+}
+
+#[test]
+fn blocked_groups_are_those_the_accessory_has() {
+    let policy = parse(REQUEST.as_bytes()).unwrap();
+    assert_eq!(policy.blocked_groups(0), [Group::Center]);
+    let absent = parse(&with_edit(|p| {
+        p["profiles"][0]["blocked_groups"] = json!(["call", "tracks"])
+    }))
+    .unwrap();
+    assert_eq!(absent.blocked_groups(0), [Group::Tracks]);
     let all = parse(&with_edit(|p| {
         p["preset"] = json!("block_all");
         p["profiles"][0]["blocked_groups"] = json!([]);
     }))
     .unwrap();
     assert_eq!(
-        all.blocked_controls(0)
-            .map(|control| control.linux)
-            .collect::<Vec<_>>(),
-        [LinuxKey(164), LinuxKey(115), LinuxKey(114)],
+        all.blocked_groups(0),
+        [
+            Group::Center,
+            Group::VolumeUp,
+            Group::VolumeDown,
+            Group::Tracks,
+            Group::Assistant,
+            Group::Other,
+        ]
     );
     assert!(
-        all.blocked_controls(0)
-            .filter(|control| control.group != Group::Center)
-            .all(|control| control
-                .reported_effects
-                .contains(&"Silence an incoming ringtone"))
+        Group::Center
+            .effects()
+            .contains(&"Answer or end cellular call")
     );
 }
 
 #[test]
-fn exact_collection_required_and_other_input_untouched() {
-    let policy = parse(REQUEST.as_bytes()).unwrap();
-    let keyboard_with_media = Candidate {
-        input_id: [3, 1, 1, 1],
-        keys: &[LinuxKey(30), LinuxKey(164)],
-        ..earphones(11)
+fn only_wired_earphone_inputs_qualify() {
+    assert_eq!(
+        enrolled().id(),
+        "usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1"
+    );
+    let no_scan = Candidate {
+        event_types: &[0, 1],
+        misc: &[],
+        keys: &[LinuxKey(0xe2)],
+        ..earphones(1)
     };
-    let own_proxy = Candidate {
-        is_virtual: true,
-        ..earphones(12)
-    };
-    let unknown_serial = Candidate {
-        usb_serial: Some("UNKNOWN"),
-        ..earphones(13)
-    };
-    let no_serial = Candidate {
-        usb_serial: None,
-        ..earphones(14)
-    };
-    let wrong_ancestry = Candidate {
-        usb_driver: Some("unknown"),
-        ..earphones(15)
-    };
-    let absent_parent = Candidate {
-        usb_hid: None,
-        ..earphones(16)
-    };
-    let inventory = [
-        keyboard_with_media,
-        own_proxy,
-        unknown_serial,
-        no_serial,
-        wrong_ancestry,
-        absent_parent,
-    ];
-    assert!(policy.targets(&ENVIRONMENT, &inventory).unwrap().is_empty());
+    let hook = Accessory::from_candidate(&no_scan).unwrap();
+    assert_eq!(hook.groups().collect::<Vec<_>>(), [Group::Center]);
 
-    let mixed_essential = Candidate {
-        event_types: &[0, 1, 4, 5],
-        ..earphones(17)
+    let keys = |keys: &'static [LinuxKey]| Candidate {
+        keys,
+        ..earphones(1)
     };
-    let keyboard_clone = Candidate {
-        keys: &[LinuxKey(30), LinuxKey(164)],
-        ..earphones(18)
-    };
-    let altered_layout = Candidate {
-        layout_sha256: "",
-        ..earphones(19)
-    };
-    let touch_properties = Candidate {
-        properties: &[1],
-        ..earphones(20)
-    };
-    for device in [
-        mixed_essential,
-        keyboard_clone,
-        altered_layout,
-        touch_properties,
+    let refused = [
+        (
+            "virtual",
+            Candidate {
+                is_virtual: true,
+                ..earphones(1)
+            },
+        ),
+        (
+            "not_usb",
+            Candidate {
+                usb: None,
+                ..earphones(1)
+            },
+        ),
+        (
+            "input_id",
+            Candidate {
+                input_id: [5, 0x20, 0x0b21, 0x0201],
+                ..earphones(1)
+            },
+        ),
+        (
+            "input_id",
+            Candidate {
+                input_id: [3, 0x20, 0x0b22, 0x0201],
+                ..earphones(1)
+            },
+        ),
+        (
+            "no_audio",
+            Candidate {
+                usb: Some(UsbHid {
+                    audio: false,
+                    ..USB
+                }),
+                ..earphones(1)
+            },
+        ),
+        (
+            "event_types",
+            Candidate {
+                event_types: &[0, 1, 4, 5],
+                ..earphones(1)
+            },
+        ),
+        (
+            "event_types",
+            Candidate {
+                event_types: &[0, 1, 2, 4],
+                ..earphones(1)
+            },
+        ),
+        (
+            "event_types",
+            Candidate {
+                event_types: &[0, 1, 3, 4],
+                ..earphones(1)
+            },
+        ),
+        (
+            "misc",
+            Candidate {
+                misc: &[3, 4],
+                ..earphones(1)
+            },
+        ),
+        (
+            "properties",
+            Candidate {
+                properties: &[1],
+                ..earphones(1)
+            },
+        ),
+        (
+            "name",
+            Candidate {
+                name: "a\u{7}",
+                ..earphones(1)
+            },
+        ),
+        ("no_buttons", keys(&[])),
+        ("other_keys", keys(&[LinuxKey(30), LinuxKey(0xa4)])),
+        ("other_keys", keys(&[LinuxKey(102), LinuxKey(0xa4)])),
+        (
+            "other_keys",
+            keys(&[LinuxKey(0x72), LinuxKey(0x73), LinuxKey(116)]),
+        ),
+        ("other_keys", keys(&[LinuxKey(0xa4), LinuxKey(158)])),
+        ("other_keys", keys(&[LinuxKey(0xa4), LinuxKey(172)])),
+        ("other_keys", keys(&[LinuxKey(0xa4), LinuxKey(0x110)])),
+        ("other_keys", keys(&[LinuxKey(0xa4), LinuxKey(0x130)])),
+    ];
+    for (reason, device) in refused {
+        assert_eq!(Accessory::from_candidate(&device), Err(reason));
+    }
+}
+
+#[test]
+fn a_model_matches_exactly_and_other_input_is_untouched() {
+    let policy = parse(REQUEST.as_bytes()).unwrap();
+    let others = [
+        Candidate {
+            is_virtual: true,
+            ..earphones(2)
+        },
+        Candidate {
+            usb: None,
+            ..earphones(3)
+        },
+        Candidate {
+            name: "Generic Xiaomi Type-C Earphones 2",
+            ..earphones(4)
+        },
+        Candidate {
+            input_id: [3, 0x20, 0x0b21, 0x0202],
+            ..earphones(5)
+        },
+        Candidate {
+            usb: Some(UsbHid {
+                revision: 0x0101,
+                ..USB
+            }),
+            ..earphones(6)
+        },
+        Candidate {
+            usb: Some(UsbHid {
+                interface: 4,
+                ..USB
+            }),
+            ..earphones(7)
+        },
+    ];
+    assert!(policy.targets(&others).unwrap().is_empty());
+
+    for changed in [
+        Candidate {
+            event_types: &[0, 1, 4, 5],
+            ..earphones(8)
+        },
+        Candidate {
+            keys: &[LinuxKey(0xa4)],
+            ..earphones(9)
+        },
+        Candidate {
+            properties: &[1],
+            ..earphones(10)
+        },
     ] {
         assert_eq!(
-            policy.targets(&ENVIRONMENT, &[device]).err(),
+            policy.targets(&[changed]).err(),
             Some(MatchError::ChangedCapabilities)
         );
     }
     assert_eq!(
-        policy
-            .targets(&ENVIRONMENT, &[earphones(1), earphones(2)])
-            .err(),
+        policy.targets(&[earphones(1), earphones(2)]).err(),
         Some(MatchError::Ambiguous),
     );
 }
 
 #[test]
-fn revalidation_requires_live_instance_and_unique_fresh_inventory() {
+fn revalidation_requires_the_same_live_node_and_a_unique_fresh_inventory() {
     let policy = parse(REQUEST.as_bytes()).unwrap();
-    let mut targets = policy.targets(&ENVIRONMENT, &[earphones(1)]).unwrap();
-    assert_eq!(targets.len(), 1);
-    let target = targets.pop().unwrap();
+    let target = policy.targets(&[earphones(1)]).unwrap().pop().unwrap();
     assert_eq!(target.instance().inode, 1);
-    assert!(
-        policy
-            .revalidate(&target, &earphones(1), &ENVIRONMENT, &[earphones(1)])
-            .unwrap()
+    assert_eq!(
+        policy.revalidate(&target, &earphones(1), &[earphones(1)]),
+        Ok(true)
     );
-    let opened_wrong_serial = Candidate {
-        usb_serial: Some("REPLACEMENT"),
+    let renamed = Candidate {
+        name: "Replacement",
         ..earphones(1)
     };
-    let opened_with_switch = Candidate {
+    let with_switch = Candidate {
         event_types: &[0, 1, 4, 5],
         ..earphones(1)
     };
-    for opened in [opened_wrong_serial, opened_with_switch] {
-        assert!(
-            !policy
-                .revalidate(&target, &opened, &ENVIRONMENT, &[earphones(1)])
-                .unwrap()
+    for opened in [renamed, with_switch] {
+        assert_eq!(
+            policy.revalidate(&target, &opened, &[earphones(1)]),
+            Ok(false)
         );
     }
-    assert!(
-        !policy
-            .revalidate(&target, &earphones(2), &ENVIRONMENT, &[earphones(2)])
-            .unwrap()
-    );
-    assert!(
-        !policy
-            .revalidate(&target, &earphones(1), &ENVIRONMENT, &[])
-            .unwrap()
-    );
     assert_eq!(
-        policy.revalidate(
-            &target,
-            &earphones(1),
-            &ENVIRONMENT,
-            &[earphones(1), earphones(2)]
-        ),
+        policy.revalidate(&target, &earphones(2), &[earphones(2)]),
+        Ok(false)
+    );
+    assert_eq!(policy.revalidate(&target, &earphones(1), &[]), Ok(false));
+    assert_eq!(
+        policy.revalidate(&target, &earphones(1), &[earphones(1), earphones(2)]),
         Err(MatchError::Ambiguous),
     );
-    let new_target = policy
-        .targets(&ENVIRONMENT, &[earphones(2)])
-        .unwrap()
-        .pop()
-        .unwrap();
-    assert!(
-        policy
-            .revalidate(&new_target, &earphones(2), &ENVIRONMENT, &[earphones(2)])
-            .unwrap()
-    );
-
-    let changed_environment = Environment {
-        api: 36,
-        ..ENVIRONMENT
-    };
-    assert!(
-        policy
-            .targets(&changed_environment, &[earphones(1)])
-            .unwrap()
-            .is_empty()
-    );
     let newer = parse(&with_edit(|p| p["generation"] = json!(1))).unwrap();
-    assert!(
-        !newer
-            .revalidate(&target, &earphones(1), &ENVIRONMENT, &[earphones(1)])
-            .unwrap()
+    assert_eq!(
+        newer.revalidate(&target, &earphones(1), &[earphones(1)]),
+        Ok(false)
     );
 }
 
@@ -363,7 +435,7 @@ fn revalidation_requires_live_instance_and_unique_fresh_inventory() {
 fn inactive_policy_and_recovery_inhibit_targets() {
     assert!(
         Policy::inactive()
-            .targets(&ENVIRONMENT, &[earphones(1)])
+            .targets(&[earphones(1)])
             .unwrap()
             .is_empty()
     );
@@ -373,131 +445,11 @@ fn inactive_policy_and_recovery_inhibit_targets() {
         ("latch", json!("restart_limit")),
     ] {
         let policy = parse(&with_edit(|p| p["recovery"][field] = value)).unwrap();
-        assert!(
-            policy
-                .targets(&ENVIRONMENT, &[earphones(1)])
-                .unwrap()
-                .is_empty()
-        );
+        assert!(policy.targets(&[earphones(1)]).unwrap().is_empty());
     }
     let no_groups = parse(&with_edit(|p| {
         p["profiles"][0]["blocked_groups"] = json!([])
     }))
     .unwrap();
-    assert!(
-        no_groups
-            .targets(&ENVIRONMENT, &[earphones(1)])
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[test]
-fn enrollment_from_observation_requires_the_reviewed_environment_identity_and_capabilities() {
-    let device = earphones(7);
-    let enrolled = VerifiedEnrollment::from_observation(EVIDENCE, &ENVIRONMENT, &device).unwrap();
-    assert_eq!(enrolled.evidence(), EVIDENCE);
-    assert_eq!(enrolled.serial(), SERIAL);
-    assert!(Policy::parse(REQUEST.as_bytes(), &[enrolled]).is_ok());
-
-    let other_kernel = Environment {
-        kernel_release: "4.14.357-reforge-g9b21e3df6c0a",
-        ..ENVIRONMENT
-    };
-    assert!(VerifiedEnrollment::from_observation(EVIDENCE, &other_kernel, &device).is_some());
-    let other_rom = Environment {
-        incremental: "1793394995",
-        ..other_kernel
-    };
-    assert!(VerifiedEnrollment::from_observation(EVIDENCE, &other_rom, &device).is_some());
-    let other_api = Environment {
-        api: 38,
-        ..ENVIRONMENT
-    };
-    assert!(VerifiedEnrollment::from_observation(EVIDENCE, &other_api, &device).is_none());
-
-    let rejected = [
-        Candidate {
-            usb_serial: None,
-            ..earphones(7)
-        },
-        Candidate {
-            usb_serial: Some(" "),
-            ..earphones(7)
-        },
-        Candidate {
-            is_virtual: true,
-            ..earphones(7)
-        },
-        Candidate {
-            usb_driver: Some("hid-generic"),
-            ..earphones(7)
-        },
-        Candidate {
-            name: "Generic Xiaomi Type-C Earphones 2",
-            ..earphones(7)
-        },
-        Candidate {
-            misc: &[],
-            ..earphones(7)
-        },
-        Candidate {
-            layout_sha256: "0000",
-            ..earphones(7)
-        },
-    ];
-    for candidate in &rejected {
-        assert!(VerifiedEnrollment::from_observation(EVIDENCE, &ENVIRONMENT, candidate).is_none());
-    }
-}
-
-#[test]
-fn evidence_ignores_the_rom_and_kernel_and_pins_the_device_and_api() {
-    const REFORGE: Evidence = Evidence::XiaomiPixelosReforge20261110;
-    let reforge = Environment {
-        kernel_release: "4.14.357-reforge-g9b21e3df6c0a",
-        kernel_build: "#2 SMP PREEMPT Mon Nov 9 19:36:49 WIB 2026",
-        ..ENVIRONMENT
-    };
-    assert!(REFORGE.matches_environment(&reforge));
-    assert!(REFORGE.matches_environment(&ENVIRONMENT));
-    assert!(EVIDENCE.matches_environment(&reforge));
-    assert_eq!(REFORGE.advertised_keys(), EVIDENCE.advertised_keys());
-    assert_eq!(REFORGE.controls().len(), EVIDENCE.controls().len());
-    for other in [
-        Environment {
-            model: "M2101K6G",
-            ..reforge
-        },
-        Environment {
-            device: "sweet",
-            ..reforge
-        },
-        Environment { api: 36, ..reforge },
-    ] {
-        assert!(!REFORGE.matches_environment(&other));
-    }
-    let updated = Environment {
-        rom: "PixelOS_sweet-17.0-20261130-0000",
-        build_id: "CP2A.260705.001",
-        incremental: "1793394995",
-        ..reforge
-    };
-    assert!(REFORGE.matches_environment(&updated));
-
-    let device = earphones(9);
-    let enrolled = VerifiedEnrollment::from_observation(REFORGE, &reforge, &device).unwrap();
-    assert!(VerifiedEnrollment::from_observation(REFORGE, &ENVIRONMENT, &device).is_some());
-    let request = with_edit(|value| {
-        value["profiles"][0]["evidence"] = "xiaomi_pixelos_reforge20261110".into();
-    });
-    let policy = Policy::parse(&request, &[enrolled]).unwrap();
-    assert_eq!(policy.targets(&reforge, &[earphones(9)]).unwrap().len(), 1);
-    assert_eq!(
-        policy.targets(&ENVIRONMENT, &[earphones(9)]).unwrap().len(),
-        1
-    );
-
-    let old = VerifiedEnrollment::from_reviewed_measurement(EVIDENCE, SERIAL).unwrap();
-    assert!(Policy::parse(&request, &[old]).is_err());
+    assert!(no_groups.targets(&[earphones(1)]).unwrap().is_empty());
 }

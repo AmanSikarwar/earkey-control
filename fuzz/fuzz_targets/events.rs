@@ -1,7 +1,7 @@
 #![no_main]
 
 use earkey_engine::{Engine, Event, Sink, Source};
-use earkey_policy::identity::{Evidence, Group, LinuxKey};
+use earkey_policy::identity::{Group, LinuxKey};
 use libfuzzer_sys::fuzz_target;
 use std::collections::HashSet;
 use std::io;
@@ -83,7 +83,7 @@ fuzz_target!(|bytes: &[u8]| {
         blocked: mask,
     };
     let mut engine = Engine::new(
-        Evidence::XiaomiPixelos20261107,
+        &[0x71, 0x72, 0x73, 0x8b, 0xa3, 0xa4, 0xa5, 0x246].map(LinuxKey),
         1,
         &groups,
         Duration::from_millis(100),

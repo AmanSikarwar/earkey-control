@@ -17,7 +17,7 @@ The trusted computing base includes the reviewed binaries, minimal syscall wrapp
 | F05 | Held keys, policy change, repeat duplication, stray scan metadata | Per-press decision, frame/scan tracking, one repeat owner, safe transitions; T06, T14, T15 |
 | F06 | Queue overrun, short read/write, lost output or overload | Kernel state resync or bounded release; bounded queues/retries; no log/UI stall while grabbed; T19, T26 |
 | F07 | Worker crash, hang, inherited descriptor | Separate supervisor, close-on-exec and explicit descriptor ownership, progress deadlines, bounded terminate/kill, cleanup; T16 |
-| F08 | Repeated restart or boot loop | Three-failure latch, persistent deliberate inactive reason, pre-open boot escape, non-blocking service; T12, T16, T28 |
+| F08 | Repeated restart or boot loop | Three-failure latch (the count, not the latch, resets after a 10-minute healthy run), persistent deliberate inactive reason, pre-open boot escape, non-blocking service; T12, T16, T28 |
 | F09 | Other remapper/grab owner | Explain conflict, do not displace or defeat it, stay inactive; T18 |
 | F10 | Malformed, huge, future or hostile policy / metadata | Strict parser, resource limits, no shell eval, no identity widening, data-only display; T05, T21 |
 | F11 | Unauthorized control, shell injection or remote WebUI | Allowlisted operations, authenticated local IPC, validated arguments, text rendering, blocked external content/navigation, offline assets; T21, T27 |

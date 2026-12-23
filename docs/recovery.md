@@ -14,7 +14,7 @@ From a trusted root shell, use `/data/adb/modules/earkey_control/bin/earkey-work
 | --- | --- |
 | Normal use / unwanted behavior | Pause now via UI or root command interface: release interception, clear forwarded keys where possible, destroy proxy, show actual inactive acknowledgment |
 | UI unavailable | Manager-independent root control route using already validated access; do not require earphone buttons |
-| Worker crash or hang | Independent supervisor stops verified worker instance, releases resources and records fault; after three failures latch inactive |
+| Worker crash or hang | Independent supervisor stops verified worker instance, releases resources and records fault; after three failures without a 10-minute healthy run between them, latch inactive |
 | Prevent next-boot activation | Set durable inactive state; boot checks it before candidate opens; preserve it across update/reboot |
 | Manager disable | Disable only this module, verify actual immediate/next-boot timing; pause first when accessible |
 | Uninstall | Pause first, then remove EarKey Control in the manager and reboot. Alpha.1 removed the module, its processes, proxy and private store including settings and enrollment. Repeat the check for the candidate under test |

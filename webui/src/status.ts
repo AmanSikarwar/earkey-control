@@ -158,7 +158,7 @@ export function label(name: GroupName): string {
 /** One user-facing state with a reason and, when one exists, the recovery operation. */
 export function describe(status: Status | null): Description {
   if (!status) {
-    return { state: "Unsupported", reason: "Open this page from the KernelSU manager." };
+    return { state: "Unsupported", reason: "Open this page from your root manager." };
   }
   const failed = (key: string) => first(status, key)?.startsWith("error:");
   if (!status.has("enrollments") || failed("enrollments") || failed("policy")) {

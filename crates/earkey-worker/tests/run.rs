@@ -5,6 +5,7 @@
 //! fake `system_server`. Run in the documented container; never on the phone.
 
 use earkey_engine::Event;
+use earkey_policy::identity::Kind;
 use earkey_policy::store::{Runtime, Store};
 use earkey_worker::control::{apply, enroll};
 use earkey_worker::device::Opened;
@@ -31,8 +32,10 @@ use std::time::{Duration, Instant};
 const INPUT_ID: [u16; 4] = [3, 0x20, 0x0b21, 0x0201];
 const EARPHONE_KEYS: [u16; 8] = [0x71, 0x72, 0x73, 0x8b, 0xa3, 0xa4, 0xa5, 0x246];
 const EARPHONE_NAME: &str = "Generic Xiaomi Type-C Earphones 1";
+const JACK_KEYS: [u16; 6] = [0x72, 0x73, 0xe2, 0x103, 0x104, 0x105];
+const JACK_NAME: &str = "sm6150-idp-snd-card Button Jack";
 
-/// A uinput stand-in with the reference earphones' name and capabilities.
+/// A uinput stand-in for an earphone input.
 struct Source {
     file: File,
     sysname: String,
@@ -40,6 +43,14 @@ struct Source {
 
 impl Source {
     fn create() -> Self {
+        Self::with(INPUT_ID, EARPHONE_NAME, &EARPHONE_KEYS, true)
+    }
+
+    fn jack() -> Self {
+        Self::with([0; 4], JACK_NAME, &JACK_KEYS, false)
+    }
+
+    fn with(id: [u16; 4], name: &str, keys: &[u16], scan: bool) -> Self {
         let file = OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
@@ -49,17 +60,19 @@ impl Source {
         // SAFETY: Each request takes the integer or struct it encodes, valid for the call.
         unsafe {
             assert_eq!(libc::ioctl(fd, UI_SET_EVBIT as _, 1), 0);
-            for key in EARPHONE_KEYS {
+            for &key in keys {
                 assert_eq!(
                     libc::ioctl(fd, UI_SET_KEYBIT as _, libc::c_int::from(key)),
                     0
                 );
             }
-            assert_eq!(libc::ioctl(fd, UI_SET_EVBIT as _, 4), 0);
-            assert_eq!(libc::ioctl(fd, UI_SET_MSCBIT as _, 4), 0);
-            let mut setup = UinputSetup::new(INPUT_ID);
+            if scan {
+                assert_eq!(libc::ioctl(fd, UI_SET_EVBIT as _, 4), 0);
+                assert_eq!(libc::ioctl(fd, UI_SET_MSCBIT as _, 4), 0);
+            }
+            let mut setup = UinputSetup::new(id);
             setup.name = [0; 80];
-            setup.name[..EARPHONE_NAME.len()].copy_from_slice(EARPHONE_NAME.as_bytes());
+            setup.name[..name.len()].copy_from_slice(name.as_bytes());
             assert_eq!(libc::ioctl(fd, UI_DEV_SETUP as _, &setup), 0);
             assert_eq!(libc::ioctl(fd, UI_DEV_CREATE as _), 0);
             let mut name = [0u8; 64];
@@ -98,6 +111,10 @@ fn center(value: i32) -> Vec<Event> {
 
 fn volume_up(value: i32) -> Vec<Event> {
     vec![ev(4, 4, 0x000c_00e9), ev(1, 0x73, value), ev(0, 0, 0)]
+}
+
+fn key(code: u16, value: i32) -> Vec<Event> {
+    vec![ev(1, code, value), ev(0, 0, 0)]
 }
 
 fn mknod(path: &Path, major: u32, minor: u32) {
@@ -198,6 +215,29 @@ impl Fake {
         fs::create_dir_all(&driver).unwrap();
         let _ = symlink(driver, interface.join("driver"));
         mknod(&self.0.join("dev/input").join(FAKE_EVENT), 13, minor);
+    }
+
+    /// Describes a sound card's jack buttons whose event node is the given real minor.
+    fn jack(&self, minor: u32) {
+        let input = self.0.join("sys/devices/platform/soc/sound/card0/input6");
+        write(&input.join("name"), JACK_NAME);
+        for field in ["bustype", "vendor", "product", "version"] {
+            write(&input.join("id").join(field), "0000");
+        }
+        write(&input.join("capabilities/ev"), "3");
+        write(
+            &input.join("capabilities/key"),
+            "38 400000000 0 c000000000000 0",
+        );
+        write(&input.join("capabilities/msc"), "0");
+        write(&input.join("properties"), "0");
+        write(&input.join("event91/dev"), &format!("13:{minor}"));
+        symlink(
+            input.join("event91"),
+            self.0.join("sys/class/input/event91"),
+        )
+        .unwrap();
+        mknod(&self.0.join("dev/input/event91"), 13, minor);
     }
 
     /// Mirrors every live proxy except the stand-in source, as Android would open it.
@@ -314,6 +354,7 @@ fn read_keys(file: &mut File, wait: Duration) -> Vec<(u16, i32)> {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(5))
             }
+            Err(error) if error.raw_os_error() == Some(libc::ENODEV) => break,
             Err(error) => panic!("{error}"),
         }
     }
@@ -340,7 +381,7 @@ fn the_policy_loop_blocks_reloads_survives_unplug_and_stops() {
     let fake = Fake::new();
     let mut source = Source::create();
     fake.earphones(real_event(&source.sysname).1);
-    enroll(&store, &fake.0).unwrap();
+    enroll(&store, &fake.0, Kind::Usb).unwrap();
     apply(&store, &Selection::parse("center").unwrap(), Some(true)).unwrap();
     let dev = fake.0.join("dev");
     let nodes = inventory::scan(&fake.0.join("sys"), &dev).unwrap();
@@ -520,5 +561,161 @@ fn the_policy_loop_blocks_reloads_survives_unplug_and_stops() {
     let bytes = frames.0.lock().unwrap();
     assert!(bytes.len() > 9 && bytes[0] == 1, "started frame first");
     drop(bytes);
+    let _ = fs::remove_dir_all(&store_dir);
+}
+
+/// Opens the live proxy that carries this USB product ID.
+fn open_proxy(fake: &Fake, product: u16) -> File {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        for entry in fs::read_dir("/sys/devices/virtual/input")
+            .unwrap()
+            .flatten()
+        {
+            let read = |field: &str| fs::read_to_string(entry.path().join(field));
+            if read("name").is_ok_and(|name| name.trim() == PROXY_NAME)
+                && read("id/product").is_ok_and(|id| id.trim() == format!("{product:04x}"))
+            {
+                let node = real_event(entry.file_name().to_str().unwrap()).0;
+                if let Ok(file) = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(fake.0.join("dev/input").join(node))
+                {
+                    return file;
+                }
+            }
+        }
+        assert!(Instant::now() < end, "no proxy for {product:04x}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+#[ignore = "needs /dev/uinput, CAP_MKNOD and input device access; see docs/build.md"]
+fn a_jack_and_usb_earphones_are_blocked_independently() {
+    let store_dir = std::env::temp_dir().join(format!("earkey-two-store-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&store_dir);
+    DirBuilder::new().mode(0o700).create(&store_dir).unwrap();
+    let store = Store::open_dir(&store_dir).unwrap();
+    let fake = Fake::new();
+    let jack = Source::jack();
+    fake.jack(real_event(&jack.sysname).1);
+    let usb = Source::create();
+    fake.earphones(real_event(&usb.sysname).1);
+    let jack_id = enroll(&store, &fake.0, Kind::Jack).unwrap().pop().unwrap();
+    let usb_id = enroll(&store, &fake.0, Kind::Usb).unwrap().pop().unwrap();
+    apply(&store, &Selection::parse("center").unwrap(), Some(true)).unwrap();
+    let ctx = Context {
+        root: &fake.0,
+        store: &store,
+        poll: Duration::from_millis(50),
+        readiness: Duration::from_secs(3),
+        forward: Limits {
+            stall: Duration::from_millis(100),
+            session: None,
+            tick: Duration::from_millis(20),
+        },
+    };
+    let (stop, done) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (frames, report) = (Shared::default(), Shared::default());
+    let status = |needles: &[String]| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = store
+                .read_runtime(Runtime::Worker)
+                .unwrap()
+                .unwrap_or_default();
+            if needles.iter().all(|needle| text.contains(needle)) {
+                return text;
+            }
+            assert!(Instant::now() < end, "waiting for {needles:?}:\n{text}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let both = [
+        format!("input=active|{jack_id}\n"),
+        format!("input=active|{usb_id}\n"),
+    ];
+
+    let passed = thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                fake.android("");
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let worker = scope.spawn(|| run(&ctx, &stop, &mut frames.clone(), &mut report.clone()));
+        let _release = Release(&stop, &done);
+
+        let text = status(&both);
+        assert!(text.starts_with("state=active:generation=1:blocked=Center\n"));
+        let mut from_jack = open_proxy(&fake, 0);
+        let mut from_usb = open_proxy(&fake, INPUT_ID[2]);
+        thread::sleep(Duration::from_millis(100));
+        for value in [1, 0] {
+            jack.emit(&key(0xe2, value));
+            usb.emit(&center(value));
+        }
+        jack.emit(&key(0x72, 1));
+        usb.emit(&volume_up(1));
+        usb.emit(&volume_up(0));
+        assert_eq!(
+            read_keys(&mut from_jack, Duration::from_millis(300)),
+            [(0x72, 1)]
+        );
+        assert_eq!(
+            read_keys(&mut from_usb, Duration::from_millis(300)),
+            [(0x73, 1), (0x73, 0)]
+        );
+
+        apply(&store, &Selection::BlockAll, None).unwrap();
+        report.wait_for("worker_session=");
+        status(&both);
+        let mut from_usb = open_proxy(&fake, INPUT_ID[2]);
+        thread::sleep(Duration::from_millis(100));
+        usb.emit(&volume_up(1));
+        usb.emit(&volume_up(0));
+        assert!(
+            read_keys(&mut from_usb, Duration::from_millis(300)).is_empty(),
+            "a key held on the jack must not delay a change for the USB earphones"
+        );
+        assert!(
+            status(&both).contains("active_generation=1\n"),
+            "the older generation is still in force on the jack"
+        );
+
+        drop(usb);
+        let _ = fs::remove_file(fake.0.join("sys/class/input").join(FAKE_EVENT));
+        status(&[
+            both[0].clone(),
+            format!("input=waiting_accessory|{usb_id}\n"),
+        ]);
+        jack.emit(&key(0x72, 0));
+        assert_eq!(
+            read_keys(&mut from_jack, Duration::from_millis(200)),
+            [(0x72, 0)],
+            "unplugging the USB earphones must not disturb the jack"
+        );
+        status(&["active_generation=2\n".into()]);
+        let mut from_jack = open_proxy(&fake, 0);
+        thread::sleep(Duration::from_millis(100));
+        for code in [0x72, 0xe2, 0x103] {
+            jack.emit(&key(code, 1));
+            jack.emit(&key(code, 0));
+        }
+        assert!(read_keys(&mut from_jack, Duration::from_millis(300)).is_empty());
+
+        let usb = Source::create();
+        fake.earphones(real_event(&usb.sysname).1);
+        status(&both);
+
+        let before = frames.0.lock().unwrap().len();
+        thread::sleep(Duration::from_millis(500));
+        assert!(frames.0.lock().unwrap().len() >= before + 9 * 5);
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap()
+    });
+    assert!(passed, "{}", report.text());
     let _ = fs::remove_dir_all(&store_dir);
 }

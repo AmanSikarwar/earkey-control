@@ -17,6 +17,8 @@ pub enum Group {
 }
 
 mod key {
+    pub const BTN_0: u16 = 0x100;
+    pub const BTN_5: u16 = 0x105;
     pub const MUTE: u16 = 113;
     pub const VOLUMEDOWN: u16 = 114;
     pub const VOLUMEUP: u16 = 115;
@@ -81,7 +83,8 @@ impl Group {
             | key::UNKNOWN
             | key::SLOW
             | key::SHUFFLE
-            | key::MEDIA_REPEAT => Self::Other,
+            | key::MEDIA_REPEAT
+            | key::BTN_0..=key::BTN_5 => Self::Other,
             _ => return None,
         })
     }
@@ -139,6 +142,13 @@ pub struct UsbHid {
     pub audio: bool,
 }
 
+/// How the earphones connect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Kind {
+    Usb,
+    Jack,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NodeInstance {
     pub filesystem_device: u64,
@@ -150,6 +160,8 @@ pub struct NodeInstance {
 pub struct Candidate<'a> {
     pub instance: NodeInstance,
     pub usb: Option<UsbHid>,
+    /// A sound card registered this node for its headphone jack.
+    pub jack: bool,
     pub is_virtual: bool,
     pub input_id: [u16; 4],
     pub name: &'a str,
@@ -163,15 +175,30 @@ pub struct Candidate<'a> {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Transport {
     Usb { revision: u16, interface: u8 },
+    Jack,
 }
 
 const BUS_USB: u16 = 3;
 const MAX_NAME: usize = 256;
 
 impl Transport {
-    fn of(device: &Candidate<'_>) -> Result<Self, &'static str> {
+    fn kind(self) -> Kind {
+        match self {
+            Self::Usb { .. } => Kind::Usb,
+            Self::Jack => Kind::Jack,
+        }
+    }
+
+    fn of(kind: Kind, device: &Candidate<'_>) -> Result<Self, &'static str> {
         if device.is_virtual {
             return Err("virtual");
+        }
+        if kind == Kind::Jack {
+            return if device.jack {
+                Ok(Self::Jack)
+            } else {
+                Err("not_jack")
+            };
         }
         let usb = device.usb.ok_or("not_usb")?;
         if device.input_id[..3] != [BUS_USB, usb.vendor, usb.product] {
@@ -203,9 +230,9 @@ pub struct Accessory {
 impl Accessory {
     /// Accepts a wired earphone input that carries only earphone buttons.
     /// The error names the first check that failed.
-    pub fn from_candidate(device: &Candidate<'_>) -> Result<Self, &'static str> {
+    pub fn from_candidate(kind: Kind, device: &Candidate<'_>) -> Result<Self, &'static str> {
         let accessory = Self {
-            transport: Transport::of(device)?,
+            transport: Transport::of(kind, device)?,
             input_id: device.input_id,
             name: device.name.to_owned(),
             keys: device.keys.to_vec(),
@@ -246,7 +273,10 @@ impl Accessory {
             return Err("no_buttons");
         }
         if !self.keys.is_sorted_by(|a, b| a < b)
-            || self.keys.iter().any(|&key| Group::of(key).is_none())
+            || self.keys.iter().any(|&key| {
+                let numbered = (key::BTN_0..=key::BTN_5).contains(&key.0);
+                Group::of(key).is_none() || numbered && self.transport != Transport::Jack
+            })
         {
             return Err("other_keys");
         }
@@ -256,14 +286,21 @@ impl Accessory {
     /// Names this input in policy and status output. It holds no serial number.
     pub fn id(&self) -> String {
         let [_, vendor, product, version] = self.input_id;
-        let Transport::Usb {
-            revision,
-            interface,
-        } = self.transport;
-        format!(
-            "usb:{vendor:04x}:{product:04x}:{version:04x}:{revision:04x}:{interface}:{}",
-            self.name
-        )
+        match self.transport {
+            Transport::Usb {
+                revision,
+                interface,
+            } => format!(
+                "usb:{vendor:04x}:{product:04x}:{version:04x}:{revision:04x}:{interface}:{}",
+                self.name
+            ),
+            Transport::Jack => {
+                format!(
+                    "jack:{vendor:04x}:{product:04x}:{version:04x}:{}",
+                    self.name
+                )
+            }
+        }
     }
 
     pub fn keys(&self) -> &[LinuxKey] {
@@ -278,12 +315,12 @@ impl Accessory {
     }
 
     pub(crate) fn matches_identity(&self, device: &Candidate<'_>) -> bool {
-        Transport::of(device) == Ok(self.transport)
+        Transport::of(self.transport.kind(), device) == Ok(self.transport)
             && device.input_id == self.input_id
             && device.name == self.name
     }
 
     pub(crate) fn matches_capabilities(&self, device: &Candidate<'_>) -> bool {
-        Self::from_candidate(device).as_ref() == Ok(self)
+        Self::from_candidate(self.transport.kind(), device).as_ref() == Ok(self)
     }
 }

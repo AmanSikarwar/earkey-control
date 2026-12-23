@@ -1,6 +1,6 @@
 # Enrollment and Stage 1 discovery
 
-`earkey-worker enroll` stores every connected earphone input that qualifies, and needs no measurement in advance ([decision 0008](decisions/0008-enrolled-accessories.md)). The rest of this page is the record of how the reference phone and earphones were measured.
+`earkey-worker enroll usb` stores every connected Type-C earphone input that qualifies, and `enroll jack` does the same for the phone's 3.5 mm jack. Neither needs a measurement in advance ([decision 0008](decisions/0008-enrolled-accessories.md), [decision 0009](decisions/0009-jack-and-several-inputs.md)). The rest of this page is the record of how the reference phone and earphones were measured.
 
 Status: reference Stage 1 discovery is complete under D09–D20. The reference checkpoint records the measured candidate and evidence limits. Stage 2 uses this evidence for [host-side validation](policy.md#identity-and-target-selection). [Reference checkpoint](discovery/reference-2026-11-04.md)
 

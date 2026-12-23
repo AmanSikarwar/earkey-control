@@ -18,7 +18,7 @@ Every field is required. The top level, profiles, diagnostics and recovery are J
 | `diagnostics` | `enabled` boolean, `seconds` and `max_bytes` integers. Disabled requires both limits to be zero. Enabled allows 1–120 seconds and 1–65,536 bytes |
 | `recovery` | `paused` and `boot_disabled` booleans, `latch` either `clear` or `restart_limit` |
 
-Each profile requires `accessory`, `enabled` and `blocked_groups`. `accessory` is the ID of an enrollment, such as `usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1`: transport, vendor, product, input version, USB revision, interface and name. A policy that names an accessory without an enrollment is rejected, so policy data cannot add a device.
+Each profile requires `accessory`, `enabled` and `blocked_groups`. `accessory` is the ID of an enrollment, such as `usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1`: transport, vendor, product, input version, USB revision, interface and name. A jack's ID has no revision or interface. A policy that names an accessory without an enrollment is rejected, so policy data cannot add a device.
 
 `blocked_groups` is empty for Block all, which covers every group the accessory has. Custom accepts a unique list of `center`, `volume_up`, `volume_down`, `tracks`, `assistant`, `call` and `other`. A group that the accessory lacks has no effect. An empty Custom selection yields no target. Input is limited to 16 KiB, including whitespace. Fresh storage has no profiles, generation zero, master enable off and diagnostics off. [Synthetic example](../tests/fixtures/identity/reference-policy.json)
 
@@ -29,13 +29,13 @@ Each profile requires `accessory`, `enabled` and `blocked_groups`. `accessory` i
 | Tracks | `NEXTSONG`, `PREVIOUSSONG`, `FASTFORWARD`, `REWIND` |
 | Assistant | `VOICECOMMAND`, `ASSISTANT` |
 | Call | `PHONE`, `PICKUP_PHONE`, `HANGUP_PHONE`, `MICMUTE` |
-| Other | `MUTE`, `MENU`, `EJECTCD`, `RECORD`, `BASSBOOST`, `UNKNOWN`, `SLOW`, `SHUFFLE`, `MEDIA_REPEAT` |
+| Other | `MUTE`, `MENU`, `EJECTCD`, `RECORD`, `BASSBOOST`, `UNKNOWN`, `SLOW`, `SHUFFLE`, `MEDIA_REPEAT`, and `BTN_0` to `BTN_5` on a jack |
 
 A group is one button signal or a set of closely related ones. Android decides what a signal does, so Center covers playback, track changes, the assistant and calls together. On the reference earphones these all use one key, and they cannot be blocked separately. [Discovery evidence](discovery/reference-2026-11-04.md)
 
 ## Identity and target selection
 
-[Decision 0008](decisions/0008-enrolled-accessories.md) lists the checks an input must pass to be enrolled. To be selected later, a candidate must match the enrollment's transport, IDs and name, and then its complete event, key, scan and property sets. A candidate that matches the identity but not the capabilities is refused as `ChangedCapabilities`; enrolling again replaces the record. Two matching candidates are refused as `Ambiguous`. Event numbers never establish identity.
+[Decision 0008](decisions/0008-enrolled-accessories.md) and, for a jack, [decision 0009](decisions/0009-jack-and-several-inputs.md) list the checks an input must pass to be enrolled. To be selected later, a candidate must match the enrollment's transport, IDs and name, and then its complete event, key, scan and property sets. A candidate that matches the identity but not the capabilities is refused as `ChangedCapabilities`; enrolling again replaces the record. Two matching candidates are refused as `Ambiguous`. Event numbers never establish identity.
 
 The returned target carries the policy generation and a transient node instance. Post-open validation compares observations from the opened descriptor with a fresh inventory that still resolves the same unique target. A reconnect requires a new selection and post-open validation.
 

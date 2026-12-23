@@ -94,6 +94,7 @@ fn observation(event: &str, path: &Path) -> Observation {
             character_device: metadata.rdev(),
         },
         usb: None,
+        jack: false,
         is_virtual: true,
         input_id: INPUT_ID,
         name: String::new(),

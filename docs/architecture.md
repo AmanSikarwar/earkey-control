@@ -53,6 +53,7 @@ On `SYN_DROPPED`, the engine discards the partial frame and consumes through the
 
 - It walks `/sys/class/input/event*`, at most 64 nodes, and reads bounded UTF-8 attributes: the input name, `id/{bustype,vendor,product,version}`, the `ev`, `key` and `msc` capability bitmaps, and `properties`. Bitmaps are parsed as hex `unsigned long` words, most significant first.
 - USB HID identity is derived only from the measured shape `usb-device/interface/BBBB:VVVV:PPPP.N/input/inputM/eventN`. That gives the USB vendor, product and `bcdDevice`; the interface number; and whether the same device has an audio interface. The interface must be HID class and driven by `usbhid`, and the HID IDs in the collection name must agree with the USB IDs. Anything else yields no USB identity, so it cannot be enrolled.
+- `jack` means a sound card registered the input, which is then directly under `sound/cardN`.
 - `is_virtual` means the node resolves under `/sys/devices/virtual`.
 - `/dev/input/eventN` must be a non-symlink character device whose device number equals the sysfs `dev` value. Its filesystem device, inode and character device form the `NodeInstance`.
 - Any node that cannot be fully observed fails the whole scan, so an unreadable duplicate cannot hide an ambiguity from the matcher.
@@ -81,8 +82,8 @@ An `Observation` lends itself to the policy matcher as a `Candidate`. `Accessory
 
 ## Root control commands
 
-`earkey_worker::control` implements the first root command operations ([Stage 6 plan](stage-6-plan.md)), exposed as `earkey-worker enroll | status | apply <selection> [enable|disable] | enable | disable | pause | resume | disable-next-boot | enable-next-boot`:
-- `enroll` scans the inventory and enrolls every input that qualifies. Without one, it reports the first check each input failed. Two inputs with the same ID are refused.
+`earkey_worker::control` implements the first root command operations ([Stage 6 plan](stage-6-plan.md)), exposed as `earkey-worker enroll <usb|jack> | status | apply <selection> [enable|disable] | enable | disable | pause | resume | disable-next-boot | enable-next-boot`:
+- `enroll` scans the inventory and enrolls every input of the given kind that qualifies. Without one, it reports the first check each input failed. Two inputs with the same ID are refused.
 - `apply` saves a policy at the current generation with one enabled profile per enrollment. `block-all` uses the `block_all` preset; other selections use `custom` with the listed groups. The current recovery state is preserved, because ordinary saves cannot change it. `enable` and `disable` change only the master enabled state.
 - `pause`, `resume`, `disable-next-boot` and `enable-next-boot` use the dedicated recovery operations.
 - `status` reports the enrollment count and accessory IDs, each available control with its effects, the `stay-inactive` marker, the saved generation, enabled, paused, boot-disabled, the restart latch, and blocked groups per profile.
@@ -91,13 +92,13 @@ Each write reports the saved generation only. The active generation needs the wo
 
 ## Production worker loop
 
-`earkey-worker run` ([Stage 6 plan](stage-6-plan.md)) is the long-running child the supervisor daemon will start. It re-checks the gate before opening anything, sends the started frame, and sends a strictly increasing progress counter on every pass and during forwarding. Each pass:
+`earkey-worker run` ([Stage 6 plan](stage-6-plan.md)) is the long-running child the supervisor daemon will start. It re-checks the gate before opening anything, sends the started frame, and starts one thread for each accessory in the policy ([decision 0009](decisions/0009-jack-and-several-inputs.md)). It sends a strictly increasing progress counter, but only after every thread has advanced since the last one. Each pass of a thread:
 1. Loads the enrollments and the policy verified against them. It waits while the policy is unreadable (`policy:…`), disabled (`disabled`), or paused, boot-disabled or latched (`recovery_inactive`).
-2. Scans the inventory and asks `Policy::targets`. It waits if there is no target (`waiting_accessory`) or the targets are refused (`refused:…`). It also waits if the accessory's layout only works with every group blocked (`needs_block_all`). Only the first target is used for now.
+2. Scans the inventory and asks `Policy::target` for its accessory. It waits if that is absent (`waiting_accessory`) or refused (`refused:…`). It also waits if the accessory's layout only works with every group blocked (`needs_block_all`).
 3. Opens the target, revalidates it against the descriptor and a fresh inventory, and requires no allowed key down (`not_neutral`).
 4. Creates the decision-0004 proxy, waits for readiness, and forwards with the policy's blocked groups for that profile (`active:generation=N:blocked=…`). The session has no time limit.
 
-A watcher thread sets the session's interrupt on `SIGTERM` or when the saved generation changes, so a new policy is applied by reacquiring at the next neutral boundary. A disconnect or read fault returns to waiting (`disconnected`) rather than failing, and so does a queue overflow during a forwarded press (`resync`). While active, `worker.status` also counts the presses hidden per blocked control (`blocked_presses`). A grab conflict (`EBUSY`) is reported and waited on, never defeated. Any other session fault or a proxy creation failure exits with failure for the supervisor to count. Each session reports its tally (`worker_session=…`), and state lines are written only on change.
+The main thread re-reads the saved policy. When its generation changes, each thread applies it by reacquiring at its own next neutral boundary. `SIGTERM` stops all threads at once. A disconnect or read fault returns to waiting (`disconnected`) rather than failing, and so does a queue overflow during a forwarded press (`resync`). While active, `worker.status` also counts the presses hidden per blocked control (`blocked_presses`). A grab conflict (`EBUSY`) is reported and waited on, never defeated. Any other session fault or a proxy creation failure stops every thread and exits with failure for the supervisor to count. Each session reports its tally (`worker_session=…`), and state lines are written only on change.
 
 ## Supervisor daemon and runtime status
 

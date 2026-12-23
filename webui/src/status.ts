@@ -2,7 +2,7 @@ export const WORKER = "/data/adb/modules/earkey_control/bin/earkey-worker";
 
 export const OPERATIONS = [
   "status",
-  "enroll",
+  "enroll usb",
   "enable",
   "disable",
   "pause",
@@ -172,7 +172,7 @@ export function describe(status: Status | null): Description {
     return {
       state: "Inactive",
       reason: "No earphones are enrolled. Connect them, then enroll.",
-      action: "enroll",
+      action: "enroll usb",
       actionLabel: "Enroll connected earphones",
     };
   }
@@ -266,9 +266,9 @@ export function applyCommand(groups: readonly string[] | "block-all", enable: bo
 
 /** A control reply acknowledges a save or enrollment. Activation comes from status. */
 export function result(operation: string, output: string): { ok: boolean; text: string; generation?: string } {
-  const value = first(parse(output), operation);
+  const value = first(parse(output), operation.split(" ")[0]);
   if (value === undefined) return { ok: false, text: output.trim() || "No response." };
-  if (operation === "enroll") return { ok: /^ok:enrolled:.+$/.test(value), text: value };
+  if (operation === "enroll usb") return { ok: /^ok:enrolled:.+$/.test(value), text: value };
   const generation = value.match(/^ok:saved_generation:([1-9]\d*)$/)?.[1];
   return generation ? { ok: true, text: value, generation } : { ok: false, text: value };
 }

@@ -1,4 +1,4 @@
-use earkey_policy::identity::{Accessory, Candidate, Group, LinuxKey, NodeInstance, UsbHid};
+use earkey_policy::identity::{Accessory, Candidate, Group, Kind, LinuxKey, NodeInstance, UsbHid};
 use earkey_policy::store::{RecoveryOperation, Store};
 use earkey_worker::control::{ControlError, apply, recovery, set_enabled, status};
 use earkey_worker::selection::{Selection, blocked_keys};
@@ -38,27 +38,31 @@ fn get<'a>(lines: &'a [(&'static str, String)], key: &str) -> Vec<&'a str> {
 
 fn accessory(name: &str, keys: &[u16]) -> Accessory {
     let keys: Vec<LinuxKey> = keys.iter().copied().map(LinuxKey).collect();
-    Accessory::from_candidate(&Candidate {
-        instance: NodeInstance {
-            filesystem_device: 0,
-            inode: 0,
-            character_device: 0,
+    Accessory::from_candidate(
+        Kind::Usb,
+        &Candidate {
+            instance: NodeInstance {
+                filesystem_device: 0,
+                inode: 0,
+                character_device: 0,
+            },
+            usb: Some(UsbHid {
+                vendor: 0x20,
+                product: 0x0b21,
+                revision: 0x0100,
+                interface: 3,
+                audio: true,
+            }),
+            jack: false,
+            is_virtual: false,
+            input_id: [3, 0x20, 0x0b21, 0x0201],
+            name,
+            event_types: &[0, 1, 4],
+            keys: &keys,
+            misc: &[4],
+            properties: &[],
         },
-        usb: Some(UsbHid {
-            vendor: 0x20,
-            product: 0x0b21,
-            revision: 0x0100,
-            interface: 3,
-            audio: true,
-        }),
-        is_virtual: false,
-        input_id: [3, 0x20, 0x0b21, 0x0201],
-        name,
-        event_types: &[0, 1, 4],
-        keys: &keys,
-        misc: &[4],
-        properties: &[],
-    })
+    )
     .unwrap()
 }
 
@@ -321,7 +325,7 @@ mod live {
         let store = Store::open_dir(&dir.0).unwrap();
         let root = Root::new();
         assert!(matches!(
-            enroll(&store, &root.0),
+            enroll(&store, &root.0, Kind::Usb),
             Err(ControlError::NoCandidate(reasons)) if reasons.is_empty()
         ));
         root.earphones("1-1", "event9", 73);
@@ -330,21 +334,21 @@ mod live {
             .join("sys/devices/platform/soc/1-1/1-1:1.0/bInterfaceClass");
         fs::remove_file(&audio).unwrap();
         assert!(matches!(
-            enroll(&store, &root.0),
+            enroll(&store, &root.0, Kind::Usb),
             Err(ControlError::NoCandidate(reasons)) if reasons == "event9=no_audio"
         ));
         assert!(store.enrollments().unwrap().is_empty());
         root.write(&audio, "01");
-        let ids = enroll(&store, &root.0).unwrap();
+        let ids = enroll(&store, &root.0, Kind::Usb).unwrap();
         assert_eq!(
             ids,
             ["usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1"]
         );
-        assert_eq!(enroll(&store, &root.0).unwrap(), ids);
+        assert_eq!(enroll(&store, &root.0, Kind::Usb).unwrap(), ids);
         assert_eq!(store.enrollments().unwrap().len(), 1);
         root.earphones("1-2", "event10", 74);
         assert!(matches!(
-            enroll(&store, &root.0),
+            enroll(&store, &root.0, Kind::Usb),
             Err(ControlError::AmbiguousCandidates)
         ));
     }

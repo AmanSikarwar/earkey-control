@@ -1,4 +1,4 @@
-use earkey_policy::identity::{Accessory, Candidate, Group, LinuxKey, NodeInstance, UsbHid};
+use earkey_policy::identity::{Accessory, Candidate, Group, Kind, LinuxKey, NodeInstance, UsbHid};
 use earkey_policy::policy::{MAX_POLICY_BYTES, MatchError, Policy, PolicyError};
 use serde_json::{Value, json};
 
@@ -20,6 +20,7 @@ fn earphones(inode: u64) -> Candidate<'static> {
             character_device: 200,
         },
         usb: Some(USB),
+        jack: false,
         is_virtual: false,
         input_id: [3, 0x20, 0x0b21, 0x0201],
         name: "Generic Xiaomi Type-C Earphones 1",
@@ -40,7 +41,7 @@ fn earphones(inode: u64) -> Candidate<'static> {
 }
 
 fn enrolled() -> Accessory {
-    Accessory::from_candidate(&earphones(1)).unwrap()
+    Accessory::from_candidate(Kind::Usb, &earphones(1)).unwrap()
 }
 
 fn parse(bytes: &[u8]) -> Result<Policy, PolicyError> {
@@ -225,7 +226,7 @@ fn only_wired_earphone_inputs_qualify() {
         keys: &[LinuxKey(0xe2)],
         ..earphones(1)
     };
-    let hook = Accessory::from_candidate(&no_scan).unwrap();
+    let hook = Accessory::from_candidate(Kind::Usb, &no_scan).unwrap();
     assert_eq!(hook.groups().collect::<Vec<_>>(), [Group::Center]);
 
     let keys = |keys: &'static [LinuxKey]| Candidate {
@@ -326,7 +327,7 @@ fn only_wired_earphone_inputs_qualify() {
         ("other_keys", keys(&[LinuxKey(0xa4), LinuxKey(0x130)])),
     ];
     for (reason, device) in refused {
-        assert_eq!(Accessory::from_candidate(&device), Err(reason));
+        assert_eq!(Accessory::from_candidate(Kind::Usb, &device), Err(reason));
     }
 }
 
@@ -365,7 +366,7 @@ fn a_model_matches_exactly_and_other_input_is_untouched() {
             ..earphones(7)
         },
     ];
-    assert!(policy.targets(&others).unwrap().is_empty());
+    assert!(policy.target(0, &others).unwrap().is_none());
 
     for changed in [
         Candidate {
@@ -382,12 +383,12 @@ fn a_model_matches_exactly_and_other_input_is_untouched() {
         },
     ] {
         assert_eq!(
-            policy.targets(&[changed]).err(),
+            policy.target(0, &[changed]).err(),
             Some(MatchError::ChangedCapabilities)
         );
     }
     assert_eq!(
-        policy.targets(&[earphones(1), earphones(2)]).err(),
+        policy.target(0, &[earphones(1), earphones(2)]).err(),
         Some(MatchError::Ambiguous),
     );
 }
@@ -395,7 +396,7 @@ fn a_model_matches_exactly_and_other_input_is_untouched() {
 #[test]
 fn revalidation_requires_the_same_live_node_and_a_unique_fresh_inventory() {
     let policy = parse(REQUEST.as_bytes()).unwrap();
-    let target = policy.targets(&[earphones(1)]).unwrap().pop().unwrap();
+    let target = policy.target(0, &[earphones(1)]).unwrap().unwrap();
     assert_eq!(target.instance().inode, 1);
     assert_eq!(
         policy.revalidate(&target, &earphones(1), &[earphones(1)]),
@@ -435,9 +436,9 @@ fn revalidation_requires_the_same_live_node_and_a_unique_fresh_inventory() {
 fn inactive_policy_and_recovery_inhibit_targets() {
     assert!(
         Policy::inactive()
-            .targets(&[earphones(1)])
+            .target(0, &[earphones(1)])
             .unwrap()
-            .is_empty()
+            .is_none()
     );
     for (field, value) in [
         ("paused", json!(true)),
@@ -445,11 +446,109 @@ fn inactive_policy_and_recovery_inhibit_targets() {
         ("latch", json!("restart_limit")),
     ] {
         let policy = parse(&with_edit(|p| p["recovery"][field] = value)).unwrap();
-        assert!(policy.targets(&[earphones(1)]).unwrap().is_empty());
+        assert!(policy.target(0, &[earphones(1)]).unwrap().is_none());
     }
     let no_groups = parse(&with_edit(|p| {
         p["profiles"][0]["blocked_groups"] = json!([])
     }))
     .unwrap();
-    assert!(no_groups.targets(&[earphones(1)]).unwrap().is_empty());
+    assert!(no_groups.target(0, &[earphones(1)]).unwrap().is_none());
+}
+
+const JACK_KEYS: [LinuxKey; 6] = [
+    LinuxKey(0x72),
+    LinuxKey(0x73),
+    LinuxKey(0xe2),
+    LinuxKey(0x103),
+    LinuxKey(0x104),
+    LinuxKey(0x105),
+];
+
+fn jack(inode: u64) -> Candidate<'static> {
+    Candidate {
+        usb: None,
+        jack: true,
+        input_id: [0; 4],
+        name: "sm6150-idp-snd-card Button Jack",
+        event_types: &[0, 1],
+        keys: &JACK_KEYS,
+        misc: &[],
+        ..earphones(inode)
+    }
+}
+
+#[test]
+fn a_jack_with_only_buttons_can_be_enrolled() {
+    let enrolled = Accessory::from_candidate(Kind::Jack, &jack(1)).unwrap();
+    assert_eq!(
+        enrolled.id(),
+        "jack:0000:0000:0000:sm6150-idp-snd-card Button Jack"
+    );
+    assert_eq!(
+        enrolled.groups().collect::<Vec<_>>(),
+        [
+            Group::Center,
+            Group::VolumeUp,
+            Group::VolumeDown,
+            Group::Other
+        ]
+    );
+    for (kind, device, reason) in [
+        (
+            Kind::Jack,
+            Candidate {
+                event_types: &[0, 1, 5],
+                ..jack(2)
+            },
+            "event_types",
+        ),
+        (
+            Kind::Jack,
+            Candidate {
+                is_virtual: true,
+                ..jack(3)
+            },
+            "virtual",
+        ),
+        (
+            Kind::Jack,
+            Candidate {
+                keys: &[LinuxKey(0x72), LinuxKey(0x74)],
+                ..jack(4)
+            },
+            "other_keys",
+        ),
+        (Kind::Jack, earphones(5), "not_jack"),
+        (Kind::Usb, jack(6), "not_usb"),
+        (
+            Kind::Usb,
+            Candidate {
+                keys: &[LinuxKey(0xa4), LinuxKey(0x103)],
+                ..earphones(7)
+            },
+            "other_keys",
+        ),
+    ] {
+        assert_eq!(Accessory::from_candidate(kind, &device), Err(reason));
+    }
+}
+
+#[test]
+fn one_profile_cannot_affect_the_target_of_another() {
+    let records = [
+        enrolled(),
+        Accessory::from_candidate(Kind::Jack, &jack(1)).unwrap(),
+    ];
+    let request = with_edit(|p| {
+        let mut second = p["profiles"][0].clone();
+        second["accessory"] = json!(records[1].id());
+        p["profiles"].as_array_mut().unwrap().push(second);
+    });
+    let policy = Policy::parse(&request, &records).unwrap();
+    let nodes = [earphones(1), earphones(2), jack(3)];
+    assert_eq!(policy.target(0, &nodes).err(), Some(MatchError::Ambiguous));
+    let target = policy.target(1, &nodes).unwrap().unwrap();
+    assert_eq!((target.profile_index(), target.instance().inode), (1, 3));
+    assert_eq!(policy.revalidate(&target, &jack(3), &nodes), Ok(true));
+    assert!(policy.target(2, &nodes).unwrap().is_none());
 }

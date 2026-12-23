@@ -8,9 +8,10 @@ fn main() -> ExitCode {
     let command = match args.as_slice() {
         [command @ ("run" | "daemon")] => Command::Service(command),
         [
-            command @ ("enroll" | "status" | "enable" | "disable" | "pause" | "resume"
-            | "disable-next-boot" | "enable-next-boot" | "clear-latch"),
+            command @ ("status" | "enable" | "disable" | "pause" | "resume" | "disable-next-boot"
+            | "enable-next-boot" | "clear-latch"),
         ] => Command::Control(command, None, None),
+        ["enroll", kind @ ("usb" | "jack")] => Command::Control("enroll", Some(kind), None),
         ["apply", selection] => Command::Control("apply", Some(selection), None),
         ["apply", selection, "enable"] => Command::Control("apply", Some(selection), Some(true)),
         ["apply", selection, "disable"] => Command::Control("apply", Some(selection), Some(false)),
@@ -22,13 +23,13 @@ fn main() -> ExitCode {
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 enum Command<'a> {
     Service(&'a str),
-    /// A root control operation: name, optional selection, and `enable`/`disable` for `apply`.
+    /// A root control operation: name, selection or kind, and `enable`/`disable` for `apply`.
     Control(&'a str, Option<&'a str>, Option<bool>),
 }
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: earkey-worker enroll | status | apply <selection> [enable|disable] | enable | disable | pause | resume\n       \
+        "usage: earkey-worker enroll <usb|jack> | status | apply <selection> [enable|disable] | enable | disable | pause | resume\n       \
          earkey-worker disable-next-boot | enable-next-boot | clear-latch | daemon | run\n\
          selection: block-all, passthrough, or a comma list of center, volume-up, volume-down, tracks, assistant, call, other"
     );
@@ -149,7 +150,7 @@ fn run(command: Command<'_>) -> ExitCode {
         &ctx,
         &STOP,
         &mut std::io::stdout().lock(),
-        &mut std::io::stderr().lock(),
+        &mut std::io::stderr(),
     );
     if passed {
         ExitCode::SUCCESS
@@ -161,6 +162,7 @@ fn run(command: Command<'_>) -> ExitCode {
 /// Runs one root control operation against the private store.
 #[cfg(target_os = "android")]
 fn control(name: &str, selection: Option<&str>, enable: Option<bool>) -> ExitCode {
+    use earkey_policy::identity::Kind;
     use earkey_policy::store::{RecoveryOperation, Store};
     use earkey_worker::control;
     use earkey_worker::selection::Selection;
@@ -180,8 +182,15 @@ fn control(name: &str, selection: Option<&str>, enable: Option<bool>) -> ExitCod
                 }
                 return ExitCode::SUCCESS;
             }
-            "enroll" => control::enroll(&store, std::path::Path::new("/"))
-                .map(|ids| format!("enrolled:{}", ids.join(","))),
+            "enroll" => {
+                let kind = if selection == Some("jack") {
+                    Kind::Jack
+                } else {
+                    Kind::Usb
+                };
+                control::enroll(&store, std::path::Path::new("/"), kind)
+                    .map(|ids| format!("enrolled:{}", ids.join(",")))
+            }
             "apply" => match selection.and_then(Selection::parse) {
                 Some(selection) => control::apply(&store, &selection, enable)
                     .map(|g| format!("saved_generation:{g}")),

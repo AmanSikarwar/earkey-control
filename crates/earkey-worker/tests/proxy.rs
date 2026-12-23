@@ -1,6 +1,6 @@
 #![cfg(any(target_os = "linux", target_os = "android"))]
 
-use earkey_policy::identity::{Accessory, LinuxKey};
+use earkey_policy::identity::{Accessory, Kind, LinuxKey};
 use earkey_worker::inventory::scan;
 use earkey_worker::proxy::{
     PROXY_NAME, Proxy, UI_DEV_CREATE, UI_DEV_DESTROY, UI_DEV_SETUP, UI_SET_EVBIT, UI_SET_KEYBIT,
@@ -213,7 +213,7 @@ fn real_proxy_is_virtual_measured_and_never_targeted() {
     assert_eq!(observed.misc, [4]);
 
     for node in &observations {
-        assert!(Accessory::from_candidate(&node.candidate()).is_err());
+        assert!(Accessory::from_candidate(Kind::Usb, &node.candidate()).is_err());
     }
 
     drop(proxy);

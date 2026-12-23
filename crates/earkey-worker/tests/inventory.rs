@@ -156,7 +156,7 @@ fn too_many_nodes_fail_the_scan() {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod nodes {
     use super::*;
-    use earkey_policy::identity::{Accessory, LinuxKey, UsbHid};
+    use earkey_policy::identity::{Accessory, Kind, LinuxKey, UsbHid};
     use earkey_worker::inventory::Observation;
 
     use std::ffi::CString;
@@ -179,6 +179,34 @@ mod nodes {
             "mknod requires CAP_MKNOD: {}",
             io::Error::last_os_error()
         );
+    }
+
+    #[test]
+    fn only_an_input_registered_by_a_sound_card_is_a_jack() {
+        const JACK: &str = "devices/platform/soc/sound/card0/input6";
+        for (path, jack) in [
+            (JACK, true),
+            ("devices/platform/soc/sound/cardX/input6", false),
+            ("devices/platform/soc/sound/card/input6", false),
+            ("devices/platform/soc/audio/card0/input6", false),
+            ("devices/platform/soc/sound/card0/input/input6", false),
+            ("devices/platform/gpio-keys/input/input6", false),
+        ] {
+            let tree = Tree::new();
+            tree.input(
+                path,
+                "event6",
+                70,
+                "snd-card Button Jack",
+                &[0x72, 0x73, 0xe2],
+            );
+            mknod(&tree, "event6", 70);
+            assert_eq!(
+                scan(&tree.sys(), &tree.dev()).unwrap()[0].jack,
+                jack,
+                "{path}"
+            );
+        }
     }
 
     #[test]
@@ -208,7 +236,7 @@ mod nodes {
         assert!(!observation.is_virtual);
         assert_eq!(observation.instance.character_device, libc::makedev(13, 69));
 
-        let accessory = Accessory::from_candidate(&observation.candidate()).unwrap();
+        let accessory = Accessory::from_candidate(Kind::Usb, &observation.candidate()).unwrap();
         assert_eq!(
             accessory.id(),
             "usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1"
@@ -218,7 +246,7 @@ mod nodes {
         tree.write(&tree.sys().join(audio), "0a");
         let observations = scan(&tree.sys(), &tree.dev()).unwrap();
         assert_eq!(
-            Accessory::from_candidate(&observations[0].candidate()),
+            Accessory::from_candidate(Kind::Usb, &observations[0].candidate()),
             Err("no_audio")
         );
     }
@@ -250,7 +278,8 @@ mod nodes {
         assert!(!keys.is_virtual);
         assert!(keys.usb.is_none());
 
-        let refusal = |o: &Observation| Accessory::from_candidate(&o.candidate()).unwrap_err();
+        let refusal =
+            |o: &Observation| Accessory::from_candidate(Kind::Usb, &o.candidate()).unwrap_err();
         assert_eq!(refusal(virtual_node), "virtual");
         assert_eq!(refusal(keys), "not_usb");
     }

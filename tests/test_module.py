@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -11,7 +12,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "module"
 PACKAGER = ROOT / "tools/package-module.py"
-ELF = ROOT / "target/stage6/00c400b/earkey-worker-arm64-api31"
+ELF = ROOT / "target/stage6/83b8ab3/earkey-worker-arm64-api31"
 STORAGE = "/data/adb/earkey_control"
 
 
@@ -193,6 +194,16 @@ class ModuleTests(unittest.TestCase):
         self.uninstall()
         self.assertEqual((target / "keep").read_text(), "keep")
 
+    def test_update_descriptor_names_this_version(self):
+        prop = dict(line.split("=", 1) for line in (MODULE / "module.prop").read_text().splitlines())
+        update = json.loads((ROOT / "update.json").read_text())
+        version = prop["version"]
+        self.assertEqual((update["version"], str(update["versionCode"])), (version, prop["versionCode"]))
+        self.assertTrue(update["zipUrl"].endswith(f"/v{version}/earkey-control-{version}.zip"))
+        self.assertTrue(prop["updateJson"].endswith("/main/update.json"))
+        self.assertTrue(update["changelog"].endswith(f"/main/docs/releases/{version}.md"))
+        self.assertTrue((ROOT / "docs/releases" / f"{version}.md").is_file())
+
     def test_package_is_reproducible_and_complete(self):
         if not ELF.exists():
             self.skipTest("the locally built reviewed worker ELF is unavailable")
@@ -219,7 +230,7 @@ class ModuleTests(unittest.TestCase):
                 self.assertTrue(any(n.startswith(f"licenses/{crate}/") for n in names), crate)
             prop = archive.read("module.prop").decode()
             self.assertIn("id=earkey_control\n", prop)
-            self.assertIn("description=Configurable blocking of wired earphone button actions.\n", prop)
+            self.assertIn("description=Stops wired earphones from pressing their own buttons.\n", prop)
             self.assertEqual(hashlib.sha256(archive.read("bin/earkey-worker")).hexdigest(),
                              (MODULE / "earkey-worker.sha256").read_text().strip())
             modes = {i.filename: (i.external_attr >> 16) & 0o777 for i in archive.infolist()}

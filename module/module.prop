@@ -1,6 +1,7 @@
 id=earkey_control
 name=EarKey Control
-version=0.1.0-alpha.9
-versionCode=9
+version=0.2.0-beta.1
+versionCode=10
 author=Aman Sikarwar
-description=Configurable blocking of wired earphone button actions.
+description=Stops wired earphones from pressing their own buttons.
+updateJson=https://raw.githubusercontent.com/AmanSikarwar/earkey-control/main/update.json

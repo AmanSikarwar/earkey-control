@@ -1,4 +1,4 @@
-use earkey_policy::identity::{Evidence, Group, LinuxKey};
+use earkey_policy::identity::{Group, LinuxKey};
 use std::io::{self, ErrorKind};
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -64,11 +64,11 @@ pub enum Fault {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PolicyError {
     StaleGeneration,
-    UnsupportedGroup,
+    UnsupportedKeys,
 }
 
 pub struct Engine {
-    evidence: Evidence,
+    keys: Vec<LinuxKey>,
     generation: u64,
     selected: u64,
     frame_selection: u64,
@@ -91,17 +91,21 @@ pub struct Engine {
 
 impl Engine {
     /// Starts a session after the caller has independently verified neutral
-    /// physical and proxy states. An empty selection requests passthrough.
+    /// physical and proxy states. `keys` are the distinct keys the device has.
+    /// An empty selection requests passthrough.
     pub fn new(
-        evidence: Evidence,
+        keys: &[LinuxKey],
         generation: u64,
         groups: &[Group],
         stall_limit: Duration,
     ) -> Result<Self, PolicyError> {
+        if keys.len() > u64::BITS as usize {
+            return Err(PolicyError::UnsupportedKeys);
+        }
         Ok(Self {
-            evidence,
+            keys: keys.to_vec(),
             generation,
-            selected: selection(evidence, groups)?,
+            selected: selection(keys, groups),
             frame_selection: 0,
             pressed: 0,
             forwarding: 0,
@@ -127,7 +131,7 @@ impl Engine {
         if generation <= self.generation {
             return Err(PolicyError::StaleGeneration);
         }
-        self.selected = selection(self.evidence, groups)?;
+        self.selected = selection(&self.keys, groups);
         self.generation = generation;
         Ok(())
     }
@@ -153,12 +157,11 @@ impl Engine {
         if self.attempted_write {
             for event in &self.frame {
                 if event.kind == EV_KEY && event.value == 1 {
-                    keys |= key_bit(self.evidence, LinuxKey(event.code)).unwrap_or(0);
+                    keys |= key_bit(&self.keys, LinuxKey(event.code)).unwrap_or(0);
                 }
             }
         }
-        self.evidence
-            .advertised_keys()
+        self.keys
             .iter()
             .enumerate()
             .filter_map(move |(index, key)| (keys & (1 << index) != 0).then_some(*key))
@@ -273,20 +276,8 @@ impl Engine {
 
     fn accept_key(&mut self, event: Event) -> Result<(), Fault> {
         let key = LinuxKey(event.code);
-        let bit = key_bit(self.evidence, key).ok_or(Fault::MalformedFrame)?;
+        let bit = key_bit(&self.keys, key).ok_or(Fault::MalformedFrame)?;
         let scan = self.scan.take();
-        if let Some(scan) = scan
-            && let Some(control) = self
-                .evidence
-                .controls()
-                .iter()
-                .find(|control| control.linux == key)
-        {
-            let expected = (u32::from(control.hid.page) << 16) | u32::from(control.hid.usage);
-            if scan.value as u32 != expected {
-                return Err(Fault::MalformedFrame);
-            }
-        }
 
         let down = self.pressed & bit != 0;
         match (event.value, down) {
@@ -361,7 +352,7 @@ impl Engine {
             .map_err(|error| Fault::StateQuery(error.kind()))?;
         let mut down = 0u64;
         for &key in keys.get(..count).ok_or(Fault::InvalidState)? {
-            let bit = key_bit(self.evidence, key).ok_or(Fault::InvalidState)?;
+            let bit = key_bit(&self.keys, key).ok_or(Fault::InvalidState)?;
             if down & bit != 0 {
                 return Err(Fault::InvalidState);
             }
@@ -384,25 +375,14 @@ impl Engine {
     }
 }
 
-fn key_bit(evidence: Evidence, key: LinuxKey) -> Option<u64> {
-    let index = evidence
-        .advertised_keys()
-        .iter()
-        .position(|&candidate| candidate == key)?;
-    1u64.checked_shl(index as u32)
+fn key_bit(keys: &[LinuxKey], key: LinuxKey) -> Option<u64> {
+    let index = keys.iter().position(|&candidate| candidate == key)?;
+    Some(1 << index)
 }
 
-fn selection(evidence: Evidence, groups: &[Group]) -> Result<u64, PolicyError> {
-    let mut selected = 0;
-    for &group in groups {
-        let control = evidence
-            .controls()
-            .iter()
-            .find(|control| control.group == group);
-        let bit = control
-            .and_then(|control| key_bit(evidence, control.linux))
-            .ok_or(PolicyError::UnsupportedGroup)?;
-        selected |= bit;
-    }
-    Ok(selected)
+fn selection(keys: &[LinuxKey], groups: &[Group]) -> u64 {
+    keys.iter()
+        .enumerate()
+        .filter(|(_, key)| Group::of(**key).is_some_and(|group| groups.contains(&group)))
+        .fold(0, |selected, (index, _)| selected | 1 << index)
 }

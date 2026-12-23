@@ -1,5 +1,4 @@
 use super::*;
-use crate::identity::Evidence;
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::PathBuf;
@@ -43,11 +42,22 @@ impl Drop for Scratch {
     }
 }
 
-const SERIAL: &str = "SYNTHETIC-ENROLLMENT";
+const SCHEMA_1_REQUEST: &str =
+    include_str!("../../../../tests/fixtures/identity/schema-1-policy.json");
 const REQUEST: &str = include_str!("../../../../tests/fixtures/identity/reference-policy.json");
 
-fn enrollment() -> VerifiedEnrollment<'static> {
-    VerifiedEnrollment::from_reviewed_measurement(Evidence::XiaomiPixelos20261107, SERIAL).unwrap()
+fn enrollment() -> Accessory {
+    Accessory::schema_1()
+}
+
+fn record(name: &str, keys: &str) -> String {
+    format!(
+        r#"{{"transport":{{"usb":{{"revision":256,"interface":3}}}},"input_id":[3,32,2849,513],"name":"{name}","keys":[{keys}]}}"#
+    )
+}
+
+fn named(name: &str, keys: &str) -> Accessory {
+    serde_json::from_str(&record(name, keys)).unwrap()
 }
 
 #[test]
@@ -213,7 +223,7 @@ fn recovery_operations_are_generation_checked_and_preserve_policy() {
     let saved = store.save(REQUEST.as_bytes(), &enrollments).unwrap();
     assert_eq!(saved.generation(), 1);
     assert!(!saved.recovery().paused);
-    assert_eq!(saved.blocked_controls(0).count(), 1);
+    assert_eq!(saved.blocked_groups(0).len(), 1);
 
     assert!(matches!(
         store.apply_recovery(0, RecoveryOperation::Pause, &enrollments),
@@ -229,11 +239,11 @@ fn recovery_operations_are_generation_checked_and_preserve_policy() {
         .unwrap();
     assert_eq!(paused.generation(), 2);
     assert!(paused.recovery().paused);
-    assert_eq!(paused.blocked_controls(0).count(), 1);
+    assert_eq!(paused.blocked_groups(0).len(), 1);
 
     let reloaded = store.load(&enrollments).unwrap();
     assert_eq!(reloaded.recovery(), paused.recovery());
-    assert_eq!(reloaded.blocked_controls(0).count(), 1);
+    assert_eq!(reloaded.blocked_groups(0).len(), 1);
 
     let mut ordinary = serde_json::from_slice::<serde_json::Value>(&paused.to_json()).unwrap();
     ordinary["recovery"]["paused"] = false.into();
@@ -248,7 +258,7 @@ fn recovery_operations_are_generation_checked_and_preserve_policy() {
         .unwrap();
     assert_eq!(resumed.generation(), 3);
     assert!(!resumed.recovery().paused);
-    assert_eq!(resumed.blocked_controls(0).count(), 1);
+    assert_eq!(resumed.blocked_groups(0).len(), 1);
 }
 
 #[test]
@@ -533,8 +543,8 @@ fn restart_latch_write_preserves_profiles_without_enrollments() {
     assert_eq!(latched.generation(), 2);
     assert_eq!(latched.recovery().latch, RecoveryLatch::RestartLimit);
     assert_eq!(
-        latched.blocked_controls(0).count(),
-        saved.blocked_controls(0).count()
+        latched.blocked_groups(0).len(),
+        saved.blocked_groups(0).len()
     );
 
     store.latch_restart_limit().unwrap();
@@ -565,60 +575,123 @@ fn enrollments_round_trip_and_verify_saved_policies() {
     store.enroll(&enrollment()).unwrap();
     store.enroll(&enrollment()).unwrap();
     let records = store.enrollments().unwrap();
-    assert_eq!(
-        records,
-        [EnrollmentRecord {
-            evidence: Evidence::XiaomiPixelos20261107,
-            usb_serial: SERIAL.into(),
-        }]
-    );
+    assert_eq!(records, [enrollment()]);
     let metadata = fs::metadata(scratch.0.join("enrollments.json")).unwrap();
     assert_eq!(metadata.mode() & 0o7777, 0o600);
     assert!(!scratch.0.join("enrollments.tmp").exists());
     assert_eq!(
-        fs::read(scratch.0.join("enrollments.json")).unwrap(),
+        fs::read_to_string(scratch.0.join("enrollments.json")).unwrap(),
         format!(
-            r#"{{"schema_version":1,"enrollments":[{{"evidence":"xiaomi_pixelos20261107","usb_serial":"{SERIAL}"}}]}}"#
+            r#"{{"schema_version":2,"enrollments":[{}]}}"#,
+            record(
+                "Generic Xiaomi Type-C Earphones 1",
+                "113,114,115,139,163,164,165,582"
+            )
         )
-        .as_bytes()
     );
 
-    let verified: Vec<_> = records
-        .iter()
-        .filter_map(EnrollmentRecord::verified)
-        .collect();
-    store.save(REQUEST.as_bytes(), &verified).unwrap();
-    assert_eq!(store.load(&verified).unwrap().generation(), 1);
+    store.save(REQUEST.as_bytes(), &records).unwrap();
+    assert_eq!(store.load(&records).unwrap().generation(), 1);
     assert!(store.save(REQUEST.as_bytes(), &[]).is_err());
+
+    let fewer = named("Generic Xiaomi Type-C Earphones 1", "164");
+    store.enroll(&fewer).unwrap();
+    let records = store.enrollments().unwrap();
+    assert_eq!(records, [fewer], "the same input replaces its enrollment");
+    assert!(store.load(&records).is_ok());
+}
+
+#[test]
+fn schema_1_files_are_backed_up_and_replaced_by_the_next_save() {
+    let scratch = Scratch::new();
+    let read = |name: &str| fs::read_to_string(scratch.0.join(name));
+    write_enrollments(
+        &scratch,
+        br#"{"schema_version":1,"enrollments":[{"evidence":"xiaomi_pixelos_reforge20261110","usb_serial":"S"},{"evidence":"xiaomi_pixelos_reforge20261111","usb_serial":"S"}]}"#,
+    );
+    scratch.write_policy(
+        SCHEMA_1_REQUEST
+            .replace("\"generation\": 0", "\"generation\": 69")
+            .replace("\"paused\": false", "\"paused\": true")
+            .as_bytes(),
+    );
+    let (old_policy, old_enrollments) = (
+        read("policy.json").unwrap(),
+        read("enrollments.json").unwrap(),
+    );
+    let store = scratch.store();
+    assert!(store.recovery().unwrap().paused);
+    let records = store.enrollments().unwrap();
+    assert_eq!(records, [enrollment()]);
+    let resumed = store
+        .apply_recovery(69, RecoveryOperation::Resume, &records)
+        .unwrap();
+    assert_eq!(resumed.generation(), 70);
+    assert!(read("enrollments.v1.json").is_err());
+    let saved = read("policy.json").unwrap();
+    assert!(saved.starts_with(r#"{"schema_version":2,"generation":70,"enabled":true"#));
+    assert!(!saved.contains("serial"));
+    assert_eq!(
+        store.load(&records).unwrap().blocked_groups(0),
+        [crate::identity::Group::Center]
+    );
+    store.enroll(&named("Second", "164")).unwrap();
+    let file = read("enrollments.json").unwrap();
+    assert!(file.starts_with(r#"{"schema_version":2,"#) && !file.contains("serial"));
+    store
+        .apply_recovery(70, RecoveryOperation::Pause, &records)
+        .unwrap();
+    store.enroll(&named("Third", "164")).unwrap();
+    assert_eq!(read("policy.v1.json").unwrap(), old_policy);
+    assert_eq!(read("enrollments.v1.json").unwrap(), old_enrollments);
+    assert_eq!(
+        fs::metadata(scratch.0.join("policy.v1.json"))
+            .unwrap()
+            .mode()
+            & 0o7777,
+        0o600
+    );
+    assert_eq!(store.enrollments().unwrap().len(), 3);
+    assert!(store.load(&store.enrollments().unwrap()).is_ok());
 }
 
 #[test]
 fn malformed_enrollment_records_are_rejected() {
-    let record = |serial: &str| {
-        format!(r#"{{"evidence":"xiaomi_pixelos20261107","usb_serial":"{serial}"}}"#)
-    };
     let file = |schema: u32, records: &[String]| {
         format!(
             r#"{{"schema_version":{schema},"enrollments":[{}]}}"#,
             records.join(",")
         )
     };
-    let nine: Vec<_> = (0..9).map(|n| record(&format!("S{n}"))).collect();
+    let nine: Vec<_> = (0..9).map(|n| record(&format!("S{n}"), "164")).collect();
+    let good = record("A", "164");
     for (bytes, expected) in [
-        (file(2, &[record("A")]), "InvalidEnrollments"),
-        (file(1, &[record("A"), record("A")]), "InvalidEnrollments"),
-        (file(1, &[record(" ")]), "InvalidEnrollments"),
-        (file(1, &[record("A\\u0007")]), "InvalidEnrollments"),
+        (file(3, &[]), "InvalidEnrollments"),
         (
-            file(1, &[record("A")]).replace("}]", r#","extra":1}]"#),
+            file(2, &[good.clone(), record("A", "115")]),
+            "InvalidEnrollments",
+        ),
+        (file(2, &[record("A\\u0007", "164")]), "InvalidEnrollments"),
+        (file(2, &[record("A", "")]), "InvalidEnrollments"),
+        (file(2, &[record("A", "30,164")]), "InvalidEnrollments"),
+        (file(2, &[record("A", "116")]), "InvalidEnrollments"),
+        (file(2, &[record("A", "164,115")]), "InvalidEnrollments"),
+        (file(2, &[record("A", "164,164")]), "InvalidEnrollments"),
+        (
+            file(2, std::slice::from_ref(&good)).replace("}]", r#","extra":1}]"#),
             "InvalidEnrollments",
         ),
         (
-            r#"{"schema_version":1,"schema_version":1,"enrollments":[]}"#.into(),
+            r#"{"schema_version":2,"schema_version":2,"enrollments":[]}"#.into(),
             "InvalidEnrollments",
         ),
-        (file(1, &nine), "TooManyEnrollments"),
+        (
+            r#"{"schema_version":1,"enrollments":[{"evidence":"other","usb_serial":"S"}]}"#.into(),
+            "InvalidEnrollments",
+        ),
+        (file(2, &nine), "TooManyEnrollments"),
         ("{".into(), "InvalidEnrollments"),
+        ("[]".into(), "InvalidEnrollments"),
     ] {
         let scratch = Scratch::new();
         write_enrollments(&scratch, bytes.as_bytes());
@@ -636,12 +709,8 @@ fn malformed_enrollment_records_are_rejected() {
 fn enrollment_capacity_and_unsafe_files_are_enforced() {
     let scratch = Scratch::new();
     let store = scratch.store();
-    let serials: Vec<String> = (0..MAX_ENROLLMENTS).map(|n| format!("S{n}")).collect();
-    for serial in &serials {
-        let entry =
-            VerifiedEnrollment::from_reviewed_measurement(Evidence::XiaomiPixelos20261107, serial)
-                .unwrap();
-        store.enroll(&entry).unwrap();
+    for n in 0..MAX_ENROLLMENTS {
+        store.enroll(&named(&format!("S{n}"), "164")).unwrap();
     }
     assert!(matches!(
         store.enroll(&enrollment()),

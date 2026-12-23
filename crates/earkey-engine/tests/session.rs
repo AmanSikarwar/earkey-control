@@ -1,11 +1,20 @@
 use earkey_engine::{Activity, Engine, Event, Fault, PolicyError, Sink, Source};
-use earkey_policy::identity::{Evidence, Group, LinuxKey};
+use earkey_policy::identity::{Group, LinuxKey};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
 use std::time::{Duration, Instant};
 
-const EVIDENCE: Evidence = Evidence::XiaomiPixelos20261107;
+const KEYS: [LinuxKey; 8] = [
+    LinuxKey(0x71),
+    LinuxKey(0x72),
+    LinuxKey(0x73),
+    LinuxKey(0x8b),
+    LinuxKey(0xa3),
+    LinuxKey(0xa4),
+    LinuxKey(0xa5),
+    LinuxKey(0x246),
+];
 const STALL: Duration = Duration::from_millis(100);
 const CENTER: u16 = 164;
 const UP: u16 = 115;
@@ -101,7 +110,7 @@ fn sync(value: i32) -> Event {
 }
 
 fn engine(groups: &[Group]) -> Engine {
-    Engine::new(EVIDENCE, 1, groups, STALL).unwrap()
+    Engine::new(&KEYS, 1, groups, STALL).unwrap()
 }
 
 fn drain(
@@ -431,7 +440,6 @@ fn malformed_frame_never_writes_a_valid_prefix() {
     for frame in [
         vec![key(CENTER, 1), key(UP, 3), sync(0)],
         vec![key(CENTER, 1), key(116, 1), sync(0)],
-        vec![key(CENTER, 1), scan(0xc00ea), key(UP, 1), sync(0)],
         vec![
             key(CENTER, 1),
             Event {
@@ -644,4 +652,35 @@ fn driver_contract_violations_and_failed_state_queries_are_terminal() {
         Err(Fault::StateQuery(ErrorKind::PermissionDenied))
     );
     assert!(output.events.is_empty());
+}
+
+#[test]
+fn a_group_covers_all_its_keys_and_unknown_keys_fault() {
+    let keys = [LinuxKey(0xa3), LinuxKey(0xa4), LinuxKey(0xa5)];
+    let mut session = Engine::new(&keys, 1, &[Group::Tracks, Group::Call], STALL).unwrap();
+    let mut input = Input::with_events([
+        key(0xa3, 1),
+        sync(0),
+        key(0xa3, 0),
+        sync(0),
+        key(0xa5, 1),
+        sync(0),
+        key(0xa5, 0),
+        sync(0),
+        key(CENTER, 1),
+        sync(0),
+    ]);
+    let mut output = Output::default();
+    assert_eq!(
+        drain(&mut session, &mut input, &mut output, Instant::now()),
+        Ok(Activity::WaitInput)
+    );
+    assert_eq!(output.events, [key(CENTER, 1), sync(0)]);
+    input.events.extend([key(UP, 1), sync(0)]);
+    assert_eq!(
+        drain(&mut session, &mut input, &mut output, Instant::now()),
+        Err(Fault::MalformedFrame)
+    );
+    let many: Vec<_> = (0..65).map(LinuxKey).collect();
+    assert!(Engine::new(&many, 1, &[], STALL).is_err());
 }

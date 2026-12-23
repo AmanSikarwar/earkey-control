@@ -5,7 +5,6 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const SERIAL: &str = "SYNTHETIC-ENROLLMENT";
 const KEYS: [u16; 8] = [0x71, 0x72, 0x73, 0x8b, 0xa3, 0xa4, 0xa5, 0x246];
 const USB_INPUT: &str = "devices/platform/soc/usb1/1-1/1-1:1.3/0003:0020:0B21.0001/input/input7";
 
@@ -72,10 +71,10 @@ impl Tree {
             ("idVendor", "0020"),
             ("idProduct", "0b21"),
             ("bcdDevice", "0100"),
-            ("serial", SERIAL),
         ] {
             self.write(&device.join(field), value);
         }
+        self.write(&device.join("1-1:1.0/bInterfaceClass"), "01");
         let driver = self.sys().join("bus/usb/drivers/usbhid");
         fs::create_dir_all(&driver).unwrap();
         symlink(driver, interface.join("driver")).unwrap();
@@ -157,21 +156,9 @@ fn too_many_nodes_fail_the_scan() {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod nodes {
     use super::*;
-    use earkey_policy::identity::{Environment, Evidence, LinuxKey, VerifiedEnrollment};
-    use earkey_policy::policy::Policy;
+    use earkey_policy::identity::{Accessory, LinuxKey, UsbHid};
+    use earkey_worker::inventory::Observation;
 
-    const LAYOUT: &str = "4d28d904e72ea3beb4d32d73437cf9e7f1ed297a436d51d53b1a248a5cd5f773";
-    const REQUEST: &str = include_str!("../../../tests/fixtures/identity/reference-policy.json");
-    const ENVIRONMENT: Environment<'static> = Environment {
-        model: "M2101K6P",
-        device: "sweetin",
-        api: 37,
-        rom: "PixelOS_sweet-17.0-20261030-2116",
-        build_id: "CP2A.260605.016",
-        incremental: "1793394994",
-        kernel_release: "4.14.357-openela-VantomKernel",
-        kernel_build: "#1 SMP PREEMPT Sun Oct 11 07:45:56 UTC 2026",
-    };
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -208,20 +195,32 @@ mod nodes {
         assert_eq!(observation.keys, KEYS.map(LinuxKey));
         assert_eq!(observation.misc, [4]);
         assert!(observation.properties.is_empty());
-        assert_eq!(observation.usb_serial.as_deref(), Some(SERIAL));
-        assert_eq!(observation.usb_driver.as_deref(), Some("usbhid"));
+        assert_eq!(
+            observation.usb,
+            Some(UsbHid {
+                vendor: 0x20,
+                product: 0x0b21,
+                revision: 0x0100,
+                interface: 3,
+                audio: true,
+            })
+        );
         assert!(!observation.is_virtual);
         assert_eq!(observation.instance.character_device, libc::makedev(13, 69));
 
-        let enrollment =
-            VerifiedEnrollment::from_reviewed_measurement(Evidence::XiaomiPixelos20261107, SERIAL)
-                .unwrap();
-        let policy = Policy::parse(REQUEST.as_bytes(), &[enrollment]).unwrap();
-        let targets = policy
-            .targets(&ENVIRONMENT, &[observation.candidate(LAYOUT)])
-            .unwrap();
-        assert_eq!(targets.len(), 1);
-        assert_eq!(targets[0].instance(), observation.instance);
+        let accessory = Accessory::from_candidate(&observation.candidate()).unwrap();
+        assert_eq!(
+            accessory.id(),
+            "usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1"
+        );
+
+        let audio = "devices/platform/soc/usb1/1-1/1-1:1.0/bInterfaceClass";
+        tree.write(&tree.sys().join(audio), "0a");
+        let observations = scan(&tree.sys(), &tree.dev()).unwrap();
+        assert_eq!(
+            Accessory::from_candidate(&observations[0].candidate()),
+            Err("no_audio")
+        );
     }
 
     #[test]
@@ -246,23 +245,14 @@ mod nodes {
         let observations = scan(&tree.sys(), &tree.dev()).unwrap();
         let virtual_node = observations.iter().find(|o| o.event == "event9").unwrap();
         assert!(virtual_node.is_virtual);
-        assert!(virtual_node.usb_hid.is_none());
+        assert!(virtual_node.usb.is_none());
         let keys = observations.iter().find(|o| o.event == "event0").unwrap();
         assert!(!keys.is_virtual);
-        assert!(keys.usb_hid.is_none());
-        assert!(keys.usb_serial.is_none());
+        assert!(keys.usb.is_none());
 
-        let enrollment =
-            VerifiedEnrollment::from_reviewed_measurement(Evidence::XiaomiPixelos20261107, SERIAL)
-                .unwrap();
-        let policy = Policy::parse(REQUEST.as_bytes(), &[enrollment]).unwrap();
-        let candidates: Vec<_> = observations.iter().map(|o| o.candidate(LAYOUT)).collect();
-        assert!(
-            policy
-                .targets(&ENVIRONMENT, &candidates)
-                .unwrap()
-                .is_empty()
-        );
+        let refusal = |o: &Observation| Accessory::from_candidate(&o.candidate()).unwrap_err();
+        assert_eq!(refusal(virtual_node), "virtual");
+        assert_eq!(refusal(keys), "not_usb");
     }
 
     #[test]
@@ -285,6 +275,24 @@ mod nodes {
     }
 
     #[test]
+    fn a_driver_class_or_id_mismatch_drops_usb_identity() {
+        let tree = Tree::new();
+        tree.earphones("event5", 69);
+        mknod(&tree, "event5", 69);
+        let identity = || scan(&tree.sys(), &tree.dev()).unwrap()[0].usb;
+        assert!(identity().is_some());
+        let interface = tree.sys().join("devices/platform/soc/usb1/1-1/1-1:1.3");
+        tree.write(&interface.join("bInterfaceClass"), "ff");
+        assert!(identity().is_none());
+        tree.write(&interface.join("bInterfaceClass"), "03");
+        tree.write(&interface.parent().unwrap().join("idProduct"), "0b22");
+        assert!(identity().is_none());
+        tree.write(&interface.parent().unwrap().join("idProduct"), "0b21");
+        fs::remove_file(interface.join("driver")).unwrap();
+        assert!(identity().is_none());
+    }
+
+    #[test]
     fn changed_usb_shape_drops_usb_identity() {
         let tree = Tree::new();
         tree.earphones("event5", 69);
@@ -304,6 +312,6 @@ mod nodes {
             .join("input/input7/event5");
         symlink(moved, tree.sys().join("class/input/event5")).unwrap();
         let observations = scan(&tree.sys(), &tree.dev()).unwrap();
-        assert!(observations[0].usb_hid.is_none());
+        assert!(observations[0].usb.is_none());
     }
 }

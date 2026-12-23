@@ -160,7 +160,7 @@ class ModuleTests(unittest.TestCase):
             self.assertIn("script-src 'self'", page)
             self.assertNotIn("http", page.replace('http-equiv', ''))
             self.assertFalse(any(n.startswith(("module/", "earkey")) for n in names))
-            for crate in ("sha2-0.11.1", "libc-0.2.191", "serde_json-1.0.154", "typenum-1.20.1"):
+            for crate in ("libc-0.2.191", "serde_json-1.0.154"):
                 self.assertTrue(any(n.startswith(f"licenses/{crate}/") for n in names), crate)
             prop = archive.read("module.prop").decode()
             self.assertIn("id=earkey_control\n", prop)

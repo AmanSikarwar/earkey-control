@@ -111,11 +111,7 @@ impl Opened {
     }
 
     /// Descriptor-side identity with USB ancestry from the matching inventory observation.
-    pub fn candidate<'a>(
-        &'a self,
-        observed: &'a Observation,
-        layout_sha256: &'a str,
-    ) -> Candidate<'a> {
+    pub fn candidate<'a>(&'a self, observed: &'a Observation) -> Candidate<'a> {
         Candidate {
             instance: self.instance,
             input_id: self.input_id,
@@ -124,7 +120,7 @@ impl Opened {
             keys: &self.keys,
             misc: &self.misc,
             properties: &self.properties,
-            ..observed.candidate(layout_sha256)
+            ..observed.candidate()
         }
     }
 

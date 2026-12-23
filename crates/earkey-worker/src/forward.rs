@@ -11,7 +11,7 @@ use crate::device::Opened;
 use crate::proxy::Proxy;
 use crate::selection::blocked_keys;
 use earkey_engine::{Activity, Engine, Event, Fault, Sink, Source};
-use earkey_policy::identity::{Evidence, Group, LinuxKey};
+use earkey_policy::identity::{Group, LinuxKey};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -193,19 +193,19 @@ pub struct Tally {
 pub fn run(
     opened: &Opened,
     proxy: &Proxy,
-    evidence: Evidence,
+    keys: &[LinuxKey],
     groups: &[Group],
     limits: Limits,
     stop: &AtomicBool,
     tally: &mut Tally,
     mut progress: impl FnMut(u64, &Counts) -> bool,
 ) -> io::Result<End> {
-    let mut engine = Engine::new(evidence, 1, groups, limits.stall)
+    let mut engine = Engine::new(keys, 1, groups, limits.stall)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "unsupported group"))?;
     if stop.load(Ordering::SeqCst) {
         return Ok(End::Stopped);
     }
-    let blocked = blocked_keys(evidence, groups);
+    let blocked = blocked_keys(keys, groups);
     match take_over(opened, &blocked) {
         Ok(true) => {}
         Ok(false) => return Ok(End::NotNeutral),

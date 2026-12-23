@@ -1,13 +1,11 @@
-use earkey_policy::identity::{Evidence, VerifiedEnrollment};
+use earkey_policy::identity::{Accessory, Candidate, Group, LinuxKey, NodeInstance, UsbHid};
 use earkey_policy::store::{RecoveryOperation, Store};
 use earkey_worker::control::{ControlError, apply, recovery, set_enabled, status};
-use earkey_worker::selection::Selection;
+use earkey_worker::selection::{Selection, blocked_keys};
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-const SERIAL: &str = "SYNTHETIC-ENROLLMENT";
 
 struct Dir(PathBuf);
 
@@ -38,6 +36,32 @@ fn get<'a>(lines: &'a [(&'static str, String)], key: &str) -> Vec<&'a str> {
         .collect()
 }
 
+fn accessory(name: &str, keys: &[u16]) -> Accessory {
+    let keys: Vec<LinuxKey> = keys.iter().copied().map(LinuxKey).collect();
+    Accessory::from_candidate(&Candidate {
+        instance: NodeInstance {
+            filesystem_device: 0,
+            inode: 0,
+            character_device: 0,
+        },
+        usb: Some(UsbHid {
+            vendor: 0x20,
+            product: 0x0b21,
+            revision: 0x0100,
+            interface: 3,
+            audio: true,
+        }),
+        is_virtual: false,
+        input_id: [3, 0x20, 0x0b21, 0x0201],
+        name,
+        event_types: &[0, 1, 4],
+        keys: &keys,
+        misc: &[4],
+        properties: &[],
+    })
+    .unwrap()
+}
+
 #[test]
 fn apply_enable_and_recovery_keep_generations_and_recovery_state() {
     let dir = Dir::new();
@@ -52,15 +76,14 @@ fn apply_enable_and_recovery_keep_generations_and_recovery_state() {
         Err(ControlError::NotEnrolled)
     ));
 
-    let evidence = Evidence::XiaomiPixelosReforge20261110;
     store
-        .enroll(&VerifiedEnrollment::from_reviewed_measurement(evidence, SERIAL).unwrap())
+        .enroll(&accessory("Volume", &[0x72, 0x73, 0xa4]))
         .unwrap();
     assert_eq!(apply(&store, &Selection::BlockAll, Some(false)).unwrap(), 1);
     let lines = status(&store);
     assert_eq!(
-        get(&lines, "enrolled_evidence"),
-        ["xiaomi_pixelos_reforge20261110"]
+        get(&lines, "accessory"),
+        ["usb:0020:0b21:0201:0100:3:Volume"]
     );
     assert_eq!(get(&lines, "enabled"), ["false"]);
     assert_eq!(
@@ -105,26 +128,26 @@ fn apply_enable_and_recovery_keep_generations_and_recovery_state() {
     );
     assert_eq!(recovery(&store, RecoveryOperation::Resume).unwrap(), 8);
 
-    let updated = Evidence::XiaomiPixelosReforge20261111;
-    store
-        .enroll(&VerifiedEnrollment::from_reviewed_measurement(updated, SERIAL).unwrap())
-        .unwrap();
-    assert_eq!(apply(&store, &Selection::BlockAll, Some(true)).unwrap(), 9);
+    store.enroll(&accessory("Hook", &[0xe2, 0x246])).unwrap();
+    let hook_and_volume = Selection::parse("center,volume-up").unwrap();
+    assert_eq!(apply(&store, &hook_and_volume, None).unwrap(), 9);
     let lines = status(&store);
+    assert_eq!(get(&lines, "enrollments"), ["2"]);
+    assert_eq!(get(&lines, "profiles"), ["2"]);
     assert_eq!(
-        get(&lines, "enrolled_evidence"),
-        ["xiaomi_pixelos_reforge20261110,xiaomi_pixelos_reforge20261111"]
+        get(&lines, "profile_blocked_groups"),
+        ["Center,VolumeUp", "Center"],
+        "each accessory blocks the selected groups that it has"
     );
-    assert_eq!(get(&lines, "profiles"), ["1"]);
-    assert_eq!(get(&lines, "control").len(), 3);
-    let records = store.enrollments().unwrap();
-    let verified: Vec<_> = records.iter().filter_map(|r| r.verified()).collect();
-    let policy = store.load(&verified).unwrap();
-    assert_eq!(policy.profile_evidence(0), Some(updated));
+    let names: Vec<_> = get(&lines, "control")
+        .into_iter()
+        .map(|control| control.split_once(':').unwrap().0)
+        .collect();
+    assert_eq!(names, ["center", "volume-up", "volume-down", "assistant"]);
+
     let lines = status(&store);
     assert_eq!(get(&lines, "stay_inactive"), ["false"]);
     assert_eq!(get(&lines, "paused"), ["false"]);
-    assert!(!lines.iter().any(|(_, v)| v.contains(SERIAL)));
     assert_eq!(get(&lines, "worker"), ["none"]);
     assert_eq!(get(&lines, "last_failure"), ["none"]);
     store
@@ -160,18 +183,51 @@ fn apply_enable_and_recovery_keep_generations_and_recovery_state() {
     );
 }
 
+#[test]
+fn selections_parse_strictly() {
+    assert_eq!(
+        Selection::parse("passthrough"),
+        Some(Selection::Passthrough)
+    );
+    assert_eq!(Selection::parse("block-all"), Some(Selection::BlockAll));
+    assert_eq!(
+        Selection::parse("volume-up,center"),
+        Some(Selection::Groups(vec![Group::VolumeUp, Group::Center]))
+    );
+    for bad in [
+        "",
+        "center,",
+        "center,center",
+        "Center",
+        "volume_up",
+        "all",
+        "center volume-up",
+    ] {
+        assert_eq!(Selection::parse(bad), None, "{bad:?}");
+    }
+    let keys = [
+        LinuxKey(0x73),
+        LinuxKey(0xa3),
+        LinuxKey(0xa4),
+        LinuxKey(0xa5),
+    ];
+    assert_eq!(
+        blocked_keys(&keys, &[Group::Tracks, Group::Call]),
+        [LinuxKey(0xa3), LinuxKey(0xa5)]
+    );
+    assert!(blocked_keys(&keys, &[]).is_empty());
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod live {
     use super::*;
     use earkey_worker::control::enroll;
-    use earkey_worker::environment::{Observed, parse};
     use std::ffi::CString;
     use std::io;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
     use std::path::Path;
 
-    const LAYOUT_TEXT: &str = "key 115 VOLUME_UP\n";
     const KEY_BITMAP: &str = "40 0 0 0 0 0 0 3800000800 e000000000000 0";
     const NAME: &str = "Generic Xiaomi Type-C Earphones 1";
 
@@ -226,10 +282,10 @@ mod live {
                 ("idVendor", "0020"),
                 ("idProduct", "0b21"),
                 ("bcdDevice", "0100"),
-                ("serial", "SYNTHETIC-ENROLLMENT"),
             ] {
                 self.write(&device.join(field), value);
             }
+            self.write(&device.join(format!("{usb}:1.0/bInterfaceClass")), "01");
             let driver = self.0.join("sys/bus/usb/drivers/usbhid");
             fs::create_dir_all(&driver).unwrap();
             symlink(driver, interface.join("driver")).unwrap();
@@ -259,50 +315,37 @@ mod live {
         }
     }
 
-    fn environment(kernel: &str) -> Observed {
-        let props = |name: &str| {
-            Some(
-                match name {
-                    "ro.product.model" => "M2101K6P",
-                    "ro.product.device" => "sweetin",
-                    "ro.build.version.sdk" => "37",
-                    "ro.custom.version" => "PixelOS_sweet-17.0-20261030-2116",
-                    "ro.build.id" => "CP2A.260605.016",
-                    "ro.build.version.incremental" => "1793394994",
-                    _ => return None,
-                }
-                .to_owned(),
-            )
-        };
-        parse(props, kernel).unwrap()
-    }
-
-    fn reforge() -> Observed {
-        environment(
-            "Linux version 4.14.357-reforge-g9b21e3df6c0a (b@h) (c) #2 SMP PREEMPT Mon Nov 9 19:36:49 WIB 2026",
-        )
-    }
-
     #[test]
-    fn enrollment_needs_one_matching_live_candidate_and_layout() {
+    fn enrollment_takes_every_eligible_input_and_reports_refusals() {
         let dir = Dir::new();
         let store = Store::open_dir(&dir.0).unwrap();
         let root = Root::new();
         assert!(matches!(
-            enroll(&store, &root.0, &reforge()),
-            Err(ControlError::Layout(_))
-        ));
-        root.write(&root.0.join("system/usr/keylayout/Generic.kl"), LAYOUT_TEXT);
-        assert!(matches!(
-            enroll(&store, &root.0, &reforge()),
+            enroll(&store, &root.0),
             Err(ControlError::NoCandidate(reasons)) if reasons.is_empty()
         ));
         root.earphones("1-1", "event9", 73);
-        // The fake Generic.kl digest differs from the evidence, so nothing enrolls.
+        let audio = root
+            .0
+            .join("sys/devices/platform/soc/1-1/1-1:1.0/bInterfaceClass");
+        fs::remove_file(&audio).unwrap();
         assert!(matches!(
-            enroll(&store, &root.0, &reforge()),
-            Err(ControlError::NoCandidate(reasons)) if reasons == "event9=layout"
+            enroll(&store, &root.0),
+            Err(ControlError::NoCandidate(reasons)) if reasons == "event9=no_audio"
         ));
         assert!(store.enrollments().unwrap().is_empty());
+        root.write(&audio, "01");
+        let ids = enroll(&store, &root.0).unwrap();
+        assert_eq!(
+            ids,
+            ["usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1"]
+        );
+        assert_eq!(enroll(&store, &root.0).unwrap(), ids);
+        assert_eq!(store.enrollments().unwrap().len(), 1);
+        root.earphones("1-2", "event10", 74);
+        assert!(matches!(
+            enroll(&store, &root.0),
+            Err(ControlError::AmbiguousCandidates)
+        ));
     }
 }

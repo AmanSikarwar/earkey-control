@@ -1,8 +1,7 @@
 use earkey_policy::identity::NodeInstance;
 use earkey_worker::inventory::Observation;
-use earkey_worker::layout::{generic_digest, has_override};
+use earkey_worker::layout::is_named;
 use std::fs;
-use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -35,9 +34,7 @@ fn observation() -> Observation {
             inode: 0,
             character_device: 0,
         },
-        usb_hid: None,
-        usb_serial: None,
-        usb_driver: None,
+        usb: None,
         is_virtual: false,
         input_id: [3, 0x20, 0x0b21, 0x0201],
         name: "Generic Xiaomi Type-C Earphones 1".into(),
@@ -48,75 +45,54 @@ fn observation() -> Observation {
     }
 }
 
-#[test]
-fn generic_digest_matches_published_sha256_vectors() {
+fn root_with(files: &[&str]) -> Root {
     let root = Root::new();
-    let generic = root.0.join("system/usr/keylayout/Generic.kl");
-    for (bytes, expected) in [
-        (
-            &b""[..],
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        ),
-        (
-            b"abc",
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        ),
-        (
-            b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
-        ),
-    ] {
-        fs::write(&generic, bytes).unwrap();
-        assert_eq!(generic_digest(&root.0).unwrap(), expected);
-    }
-}
-
-#[test]
-fn missing_directory_or_oversized_layout_is_rejected() {
-    let root = Root::new();
-    let generic = root.0.join("system/usr/keylayout/Generic.kl");
-    assert_eq!(
-        generic_digest(&root.0).unwrap_err().kind(),
-        io::ErrorKind::NotFound
-    );
-    fs::create_dir(&generic).unwrap();
-    assert_eq!(
-        generic_digest(&root.0).unwrap_err().kind(),
-        io::ErrorKind::InvalidData
-    );
-    fs::remove_dir(&generic).unwrap();
-    fs::write(&generic, vec![b'#'; 64 * 1024]).unwrap();
-    assert!(generic_digest(&root.0).is_ok());
-    fs::write(&generic, vec![b'#'; 64 * 1024 + 1]).unwrap();
-    assert_eq!(
-        generic_digest(&root.0).unwrap_err().kind(),
-        io::ErrorKind::InvalidData
-    );
-}
-
-#[test]
-fn device_specific_files_are_detected_by_id_and_name() {
-    let root = Root::new();
-    assert!(!has_override(&root.0, &observation()));
-    for file in [
-        "vendor/usr/keylayout/Vendor_0020_Product_0b21_Version_0201.kl",
-        "odm/usr/keylayout/Vendor_0020_Product_0b21.kl",
-        "data/system/devices/keylayout/Generic_Xiaomi_Type-C_Earphones_1.kl",
-        "vendor/usr/idc/Generic_Xiaomi_Type-C_Earphones_1.idc",
-    ] {
-        let root = Root::new();
+    for file in files {
         let path = root.0.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"").unwrap();
-        assert!(has_override(&root.0, &observation()), "{file}");
     }
-    let root = Root::new();
-    fs::create_dir_all(root.0.join("vendor/usr/keylayout")).unwrap();
-    fs::write(
-        root.0
-            .join("vendor/usr/keylayout/Vendor_0020_Product_0b22.kl"),
-        b"",
-    )
-    .unwrap();
-    assert!(!has_override(&root.0, &observation()));
+    root
+}
+
+#[test]
+fn only_a_layout_picked_by_name_stays_behind() {
+    const BY_ID: &str = "vendor/usr/keylayout/Vendor_0020_Product_0b21.kl";
+    const BY_VERSION: &str = "odm/usr/idc/Vendor_0020_Product_0b21_Version_0201.idc";
+    for (files, expected) in [
+        (&[][..], false),
+        (&[BY_ID], false),
+        (&["vendor/usr/keylayout/Vendor_0020_Product_0b22.kl"], false),
+        (
+            &["product/usr/keylayout/Generic_Xiaomi_Type-C_Earphones_1.kl"],
+            true,
+        ),
+        (
+            &["data/system/devices/idc/Generic_Xiaomi_Type-C_Earphones_1.idc"],
+            true,
+        ),
+        (
+            &[
+                "vendor/usr/keylayout/Generic_Xiaomi_Type-C_Earphones_1.kl",
+                BY_ID,
+            ],
+            false,
+        ),
+        (
+            &[
+                "vendor/usr/keylayout/Generic_Xiaomi_Type-C_Earphones_1.kl",
+                BY_VERSION,
+            ],
+            true,
+        ),
+    ] {
+        let root = root_with(files);
+        assert_eq!(is_named(&root.0, &observation()), expected, "{files:?}");
+    }
+    let accented = Observation {
+        name: "Écouteurs v1.0".into(),
+        ..observation()
+    };
+    let root = root_with(&["system/usr/keylayout/__couteurs_v1_0.kl"]);
+    assert!(is_named(&root.0, &accented));
 }

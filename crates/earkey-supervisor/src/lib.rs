@@ -29,8 +29,10 @@ pub mod store;
 use std::cmp::Ordering;
 use std::time::{Duration, Instant};
 
-/// Consecutive worker failures allowed in one supervisor session.
+/// Worker failures allowed without a [`HEALTHY`] run between them.
 pub const MAX_FAILURES: u8 = 3;
+/// Uninterrupted progress after which earlier failures are forgotten.
+pub const HEALTHY: Duration = Duration::from_secs(600);
 
 /// Finite deadlines and restart spacing for one supervisor session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -224,6 +226,7 @@ pub struct Supervisor {
     failures: u8,
     last_fault: Option<Fault>,
     deadline: Option<Instant>,
+    healthy_at: Option<Instant>,
     started: bool,
     last_progress: u64,
     stop_counted: bool,
@@ -240,6 +243,7 @@ impl Supervisor {
             failures: 0,
             last_fault: None,
             deadline: None,
+            healthy_at: None,
             started: false,
             last_progress: 0,
             stop_counted: false,
@@ -331,6 +335,7 @@ impl Supervisor {
                 self.started = true;
                 self.last_progress = counter;
                 self.phase = Phase::Running;
+                self.healthy_at = now.checked_add(HEALTHY);
                 self.deadline = Some(after(now, self.limits.progress));
                 None
             }
@@ -340,6 +345,9 @@ impl Supervisor {
                 Ordering::Greater => {
                     self.last_progress = counter;
                     self.deadline = Some(after(now, self.limits.progress));
+                    if self.healthy_at.is_some_and(|healthy_at| now >= healthy_at) {
+                        self.failures = 0;
+                    }
                     None
                 }
             },

@@ -1,5 +1,5 @@
 use earkey_supervisor::{
-    Action, Fault, Gate, InactiveReason, Limits, LimitsError, MAX_FAILURES, Phase, Signal,
+    Action, Fault, Gate, HEALTHY, InactiveReason, Limits, LimitsError, MAX_FAILURES, Phase, Signal,
     StopCause, Supervisor,
 };
 use std::time::{Duration, Instant};
@@ -535,6 +535,43 @@ fn three_failures_latch_until_explicit_recovery() {
         supervisor.poll(now + Duration::from_secs(31), Gate::OPEN, Signal::None),
         Some(Action::Start)
     );
+}
+
+/// Fails a worker `runs` times, each after `healthy` of steady progress.
+fn failures_after(healthy: Duration, runs: usize) -> Supervisor {
+    let mut supervisor = supervisor();
+    let mut now = Instant::now();
+    for _ in 0..runs {
+        running(&mut supervisor, now);
+        let failed_at = now + healthy;
+        let mut counter = 1;
+        while now < failed_at {
+            now = (now + PROGRESS / 2).min(failed_at);
+            counter += 1;
+            assert_eq!(
+                supervisor.poll(now, Gate::OPEN, Signal::Progress(counter)),
+                None
+            );
+        }
+        let _ = supervisor.poll(now, Gate::OPEN, Signal::Exited);
+        now += RESTART;
+    }
+    supervisor
+}
+
+#[test]
+fn a_healthy_run_forgets_earlier_failures() {
+    let supervisor = failures_after(HEALTHY, 5);
+    assert_eq!(supervisor.status().failures, 1);
+    assert_eq!(supervisor.status().phase, Phase::WaitingToRestart);
+    assert_eq!(supervisor.status().last_fault, Some(Fault::UnexpectedExit));
+}
+
+#[test]
+fn failures_just_inside_the_healthy_run_still_latch() {
+    let supervisor = failures_after(HEALTHY - Duration::from_millis(1), 3);
+    assert_eq!(supervisor.status().failures, MAX_FAILURES);
+    assert_eq!(supervisor.status().phase, Phase::Latched);
 }
 
 #[test]

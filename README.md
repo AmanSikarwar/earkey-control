@@ -50,7 +50,7 @@ After three failures in a row EarKey turns itself off. The page then offers **Cl
 | --- | --- |
 | Redmi Note 10 Pro, Android 17, ReSukiSU, Xiaomi Type-C earphones | Experimental. Earlier versions blocked real, counted presses in November 2026. The buttons on that pair have since failed, so newer versions have not been tested with real presses |
 | Other phones and Type-C earphones | Untested |
-| 3.5 mm jack | Untested |
+| 3.5 mm jack | Simulated presses were blocked on the Redmi Note 10 Pro. Untested with real earphones |
 | Magisk and APatch | Untested |
 
 [Full compatibility record](docs/compatibility.md)

@@ -251,8 +251,28 @@ The maintainer first reported that no button acted, then that the buttons on the
 
 ### 0.2.0-beta.1 package (23 December 2026)
 
-The beta contains decisions [0007](decisions/0007-shorted-and-noisy-buttons.md) to [0010](decisions/0010-public-beta.md). Two clean builds from `83b8ab3` produced identical 883,448-byte workers, SHA-256 `8c737825ec46d7d8e54132b33c6aea89834bc978183835a045b64cc46f9efe76`. The NDK revision matched the pin. The ELF is an AArch64 PIE with `/system/bin/linker64`, the API 31 note, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 91 imports are in the API 31 stubs, and no host paths were found.
+The beta contains decisions [0007](decisions/0007-shorted-and-noisy-buttons.md) to [0010](decisions/0010-public-beta.md). Three packages with this version were built, and none was published:
 
-The ZIP `earkey-control-0.2.0-beta.1.zip` is 475,241 bytes, SHA-256 `0038c1a73327b36b0fbf3d4559d7893d74f9158c2d5f049dd6abead46ff73e31`, with two byte-identical builds from package commit `4ce4353`. The packaging host had Node 26.15.1, npm 11.21.3 and Python 3.14.6.
+| Worker commit | ZIP SHA-256 | Fate |
+| --- | --- | --- |
+| `83b8ab3` | `0038c1a7…3e31` | Never installed. Suspend could make a healthy worker look stalled |
+| `dc1f19d` | `939d76bd1a16b76100a2d79639bfd9868c1bdb925835c7968d7df45638d4a616` | Installed for the run below. Records a false failure at reboot |
+| `f11b4be` | `985dd9265f609b503964d0701e0be5f73ff939ea413f415f00a83db218b037ef` | Current candidate. Not installed |
 
-Not installed on the phone and not published. The phone run still has to show that an update from alpha.9 keeps the settings, that the jack can be enrolled, that pause and the phone's own keys work, and that no failure is counted. A simulated press on the jack input can show whether Android is cut off from it, but that is not a real button press.
+Two clean builds from `f11b4be` produced identical 883,216-byte workers, SHA-256 `c7e226712c48c2e69a039b4629780d1d18d9eeb315d8ccd5e8b41d6710c122b4`. The ELF is an AArch64 PIE with `/system/bin/linker64`, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 92 imports are in the API 31 stubs, and no host paths were found. The ZIP `earkey-control-0.2.0-beta.1.zip` is 475,414 bytes, with two byte-identical builds from package commit `b924c53`. The packaging host had Node 26.15.1, npm 11.21.3 and Python 3.14.6.
+
+### 0.2.0-beta.1 install (23 December 2026)
+
+Authorized run with the `dc1f19d` package on ROM `PixelOS_sweet-17.0-20261208-1732` and kernel `g8ad4a0adf65f`. No Type-C earphones were connected.
+
+| Step | Result |
+| --- | --- |
+| Before | Alpha.9 had recorded one `ProgressStalled` failure at 21:14:45 while the phone was dozing with no earphones connected. In the kernel log from later that evening, suspend froze all processes for up to 0.49 s at a time and for up to 88% of one second. The log no longer covered 21:14, so suspend is the likely cause, not a proven one |
+| Update | Installed over alpha.9 with the pinned ZIP and worker digests, then one reboot. Generation 69, Block all and the enrollment were kept, and the worker waited for the earphones with no failures |
+| Reboot record | Alpha.9 saved an `UnexpectedExit` failure one second after the reboot began, which overwrote the `ProgressStalled` record. The `f11b4be` worker stops cleanly when Android sets `sys.powerctl`. Not yet seen on the phone |
+| Pause and settings format | Pause stopped the worker and wrote schema 2, with the schema 1 file kept as `policy.v1.json`. Resume restored Block all |
+| Report | Named the three jack inputs with their reasons, counted six other inputs, and contained no serial number |
+| Jack | `enroll jack` accepted the `Button Jack` input. After `apply block-all enable` it was active next to the waiting Type-C entry |
+| Simulated presses | Five Volume Down presses were written to the jack input with `sendevent` in each state. Android's input dispatcher received 10 of 10 events while paused and 0 of 10 while blocking, before and after. EarKey counted all five |
+
+The simulated presses show that Android is cut off from the input while EarKey blocks. They are not real button presses.

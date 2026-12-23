@@ -251,7 +251,7 @@ The maintainer first reported that no button acted, then that the buttons on the
 
 ### 0.2.0-beta.1 package (23 December 2026)
 
-The beta contains decisions [0007](decisions/0007-shorted-and-noisy-buttons.md) to [0010](decisions/0010-public-beta.md). Five packages with this version were built, and none was published:
+The beta contains decisions [0007](decisions/0007-shorted-and-noisy-buttons.md) to [0010](decisions/0010-public-beta.md). Five packages with this version were built, and only the last was published:
 
 | Worker commit | ZIP SHA-256 | Fate |
 | --- | --- | --- |
@@ -259,7 +259,7 @@ The beta contains decisions [0007](decisions/0007-shorted-and-noisy-buttons.md) 
 | `dc1f19d` | `939d76bd1a16b76100a2d79639bfd9868c1bdb925835c7968d7df45638d4a616` | Installed for the run below. Records a false failure at reboot |
 | `f11b4be` | `985dd9265f609b503964d0701e0be5f73ff939ea413f415f00a83db218b037ef` | Installed, see below. Still records a false failure at reboot |
 | `9098e44` | `4b500486c665103d4c239d3f8e807d70f680c9b9bdfe7a05d8e7a87fb639fba7` | Installed, see below. Still records a false failure at reboot |
-| `7baff73` | `2d012198ad3840bda051637a1c63ed214c15ff0c6e71c9997b43a466ce279883` | **Current candidate.** Installed, all checks below passed |
+| `7baff73` | `2d012198ad3840bda051637a1c63ed214c15ff0c6e71c9997b43a466ce279883` | **Published.** Installed, all checks below passed |
 
 Two clean builds from `7baff73` produced identical 883,144-byte workers, SHA-256 `05be9006c0a3c831b3e4ea037c699125a36fc716c8dd03c5f5fea6aca8862a3c`. The ELF is an AArch64 PIE with `/system/bin/linker64`, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 91 imports are in the API 31 stubs, and no host paths were found. The ZIP `earkey-control-0.2.0-beta.1.zip` is 475,726 bytes, with two byte-identical builds from package commit `95efadc`. The packaging host had Node 26.15.1, npm 11.21.3 and Python 3.14.6.
 
@@ -313,3 +313,7 @@ The current package, worker `7baff73`, was then installed over `9098e44`, follow
 A shutdown still counts as a failure in the running supervisor. Two real failures followed by a restart within 10 minutes therefore set the restart latch, and blocking stays off until it is cleared.
 
 Still open: a longer suspend run, calls, the microphone, and Type-C earphones with real button presses. The phone's own keys were checked with the `f11b4be` build only.
+
+### 0.2.0-beta.1 publication (23 December 2026)
+
+After the maintainer's explicit approval, PRs #66 to #71 were merged, the annotated tag `v0.2.0-beta.1` was set on `2f5ce9d`, and the [pre-release](https://github.com/AmanSikarwar/earkey-control/releases/tag/v0.2.0-beta.1) was published at 16:51:39 UTC with the ZIP and `SHA256SUMS`. A ZIP rebuilt from `main` was byte-identical to the tested one. The public ZIP, downloaded without signing in through the address in `update.json`, was also identical. The tag is not signed. No root manager has yet offered an update from this descriptor.

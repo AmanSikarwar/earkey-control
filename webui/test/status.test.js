@@ -27,7 +27,7 @@ const edit = (text, key, value) => text.replace(new RegExp(`^${key}=.*$`, "m"), 
 test("status states, reasons and recovery actions", () => {
   assert.deepEqual(describe(null).state, "Unsupported");
   assert.deepEqual(describe(parse(base)), { state: "Active", reason: "Blocking Center." });
-  assert.equal(describe(parse("enrollments=0\n")).action, "enroll");
+  assert.equal(describe(parse("enrollments=0\n")).action, "enroll usb");
   assert.equal(describe(parse("enrollments=1\npolicy=error:Io\n")).state, "Fault");
   assert.equal(describe(parse(edit(base, "restart_latch", "true"))).action, "clear-latch");
   const stopped = edit(base, "supervisor", "phase=Inactive(Paused)");
@@ -103,6 +103,6 @@ test("operation results", () => {
   assert.equal(result("apply", "apply=ok:saved_generation:18446744073709551615\n").generation, "18446744073709551615");
   assert.equal(result("apply", "apply=ok:active\n").ok, false);
   assert.equal(result("pause", "pause=error:Store(Stale)\n").ok, false);
-  assert.equal(result("enroll", "enroll=ok:enrolled:usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1\n").ok, true);
-  assert.deepEqual(result("enroll", "sh: not found\n"), { ok: false, text: "sh: not found" });
+  assert.equal(result("enroll usb", "enroll=ok:enrolled:usb:0020:0b21:0201:0100:3:Generic Xiaomi Type-C Earphones 1\n").ok, true);
+  assert.deepEqual(result("enroll usb", "sh: not found\n"), { ok: false, text: "sh: not found" });
 });

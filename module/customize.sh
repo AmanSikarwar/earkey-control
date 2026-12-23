@@ -25,5 +25,5 @@ fi
 ui_print "- EarKey Control is staged. Reboot to apply it."
 ui_print "- Updates keep your saved settings. Fresh installs start inactive."
 ui_print "- For a fresh setup after reboot, connect the earphones and run as root:"
-ui_print "-   /data/adb/modules/earkey_control/bin/earkey-worker enroll"
+ui_print "-   /data/adb/modules/earkey_control/bin/earkey-worker enroll usb"
 ui_print "-   /data/adb/modules/earkey_control/bin/earkey-worker apply block-all enable"

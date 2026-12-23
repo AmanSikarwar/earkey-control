@@ -83,6 +83,8 @@ const CLOSED: Gate = Gate {
 pub struct Adapter {
     worker: Option<Worker>,
     pending: Signal,
+    stepped: Instant,
+    clock: Instant,
 }
 
 impl Adapter {
@@ -91,14 +93,18 @@ impl Adapter {
     /// be ignored. The adapter must live on the thread that owns supervision:
     /// the worker's parent-death signal fires when that thread exits.
     pub unsafe fn new() -> Self {
+        let now = Instant::now();
         Self {
             worker: None,
             pending: Signal::None,
+            stepped: now,
+            clock: now,
         }
     }
 
     /// Observes one signal, advances the supervisor and executes its action.
-    /// Waits at most `tick` for worker frames.
+    /// Waits at most `tick` for worker frames. Deadlines see at most two ticks
+    /// per step, because suspend freezes the worker together with this process.
     pub fn step(
         &mut self,
         supervisor: &mut Supervisor,
@@ -107,7 +113,10 @@ impl Adapter {
     ) -> io::Result<Option<Action>> {
         let gate = host.gate().unwrap_or(CLOSED);
         let signal = self.observe(tick);
-        let action = supervisor.poll(Instant::now(), gate, signal);
+        let now = Instant::now();
+        self.clock += now.duration_since(self.stepped).min(tick * 2);
+        self.stepped = now;
+        let action = supervisor.poll(self.clock, gate, signal);
         if let Some(action) = action {
             self.execute(action, host)?;
         }

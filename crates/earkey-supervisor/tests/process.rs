@@ -219,6 +219,33 @@ fn stalled_worker_is_stopped_and_restart_is_scheduled() {
 }
 
 #[test]
+fn time_frozen_with_the_phone_does_not_count_as_a_stall() {
+    let mut host = Fake::new(&format!("{STARTED}; {PROGRESS}; sleep 30"));
+    let mut supervisor = supervisor();
+    let mut adapter = unsafe { Adapter::new() };
+    run_until(
+        &mut adapter,
+        &mut supervisor,
+        &mut host,
+        phase(Phase::Running),
+    );
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(
+            adapter.step(&mut supervisor, &mut host, TICK).unwrap(),
+            None
+        );
+    }
+    let actions = run_until(
+        &mut adapter,
+        &mut supervisor,
+        &mut host,
+        phase(Phase::WaitingToRestart),
+    );
+    assert!(actions.contains(&Action::Stop(StopCause::Fault(Fault::ProgressStalled))));
+}
+
+#[test]
 fn exit_is_unconfirmed_until_an_escaped_descendant_is_gone() {
     let scratch = Scratch::new();
     let child = scratch.0.join("child");

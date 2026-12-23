@@ -1,5 +1,7 @@
 # Enrollment and Stage 1 discovery
 
+`earkey-worker enroll` stores every connected earphone input that qualifies, and needs no measurement in advance ([decision 0008](decisions/0008-enrolled-accessories.md)). The rest of this page is the record of how the reference phone and earphones were measured.
+
 Status: reference Stage 1 discovery is complete under D09–D20. The reference checkpoint records the measured candidate and evidence limits. Stage 2 uses this evidence for [host-side validation](policy.md#identity-and-target-selection). [Reference checkpoint](discovery/reference-2026-11-04.md)
 
 1. Record exact variant, Android/API, full PixelOS build, kernel build/release, executable ABIs, root implementation/fork and kernel/userspace/manager versions, SELinux enforcing state and intended module service context. Do not derive them from the phone name.

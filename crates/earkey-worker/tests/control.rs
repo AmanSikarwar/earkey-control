@@ -126,6 +126,7 @@ fn apply_enable_and_recovery_keep_generations_and_recovery_state() {
     assert_eq!(get(&lines, "paused"), ["false"]);
     assert!(!lines.iter().any(|(_, v)| v.contains(SERIAL)));
     assert_eq!(get(&lines, "worker"), ["none"]);
+    assert_eq!(get(&lines, "last_failure"), ["none"]);
     store
         .write_runtime(
             earkey_policy::store::Runtime::Worker,
@@ -138,6 +139,12 @@ fn apply_enable_and_recovery_keep_generations_and_recovery_state() {
             "phase=Running\nfailures=0\nlast_fault=none\n",
         )
         .unwrap();
+    store
+        .write_runtime(
+            earkey_policy::store::Runtime::Failure,
+            "time=1797834083\nfault=ProgressStalled\n",
+        )
+        .unwrap();
     let lines = status(&store);
     assert_eq!(
         get(&lines, "worker"),
@@ -146,6 +153,10 @@ fn apply_enable_and_recovery_keep_generations_and_recovery_state() {
     assert_eq!(
         get(&lines, "supervisor"),
         ["phase=Running", "failures=0", "last_fault=none"]
+    );
+    assert_eq!(
+        get(&lines, "last_failure"),
+        ["time=1797834083", "fault=ProgressStalled"]
     );
 }
 

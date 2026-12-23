@@ -247,7 +247,7 @@ fn blocking_center_discloses_its_shared_effects() {
 mod daemon {
     use super::*;
     use earkey_supervisor::Phase;
-    use earkey_worker::session::daemon;
+    use earkey_worker::session::{daemon, daemon_status, failure_status};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
@@ -285,7 +285,10 @@ mod daemon {
                         || Ok(Gate::OPEN),
                         || Ok(()),
                         &stop,
-                        |s| statuses.lock().unwrap().push(s.to_owned()),
+                        |s, failed| {
+                            assert!(!failed);
+                            statuses.lock().unwrap().push(daemon_status(s));
+                        },
                     )
                 }
             });
@@ -318,6 +321,7 @@ mod daemon {
         let latched = Arc::new(AtomicBool::new(false));
         let writes = AtomicU32::new(0);
         let statuses = Mutex::new(Vec::<String>::new());
+        let failed = Mutex::new(Vec::<earkey_supervisor::Status>::new());
         let phase = thread::scope(|scope| {
             let daemon = scope.spawn(|| {
                 // SAFETY: As above.
@@ -338,7 +342,12 @@ mod daemon {
                             Ok(())
                         },
                         &stop,
-                        |s| statuses.lock().unwrap().push(s.to_owned()),
+                        |s, new_failure| {
+                            statuses.lock().unwrap().push(daemon_status(s));
+                            if new_failure {
+                                failed.lock().unwrap().push(*s);
+                            }
+                        },
                     )
                 }
             });
@@ -353,6 +362,19 @@ mod daemon {
             daemon.join().unwrap()
         });
         assert_eq!(phase.unwrap(), Phase::Latched);
+        let failed = failed.into_inner().unwrap();
+        assert_eq!(
+            failed.iter().map(|s| s.failures).collect::<Vec<_>>(),
+            [1, 2, 3, 1, 2, 3]
+        );
+        assert_eq!(
+            failure_status(
+                &failed[2],
+                std::time::UNIX_EPOCH + Duration::from_secs(1_797_834_083),
+                Some("state=proxy:PermissionDenied\nactive_generation=0\n"),
+            ),
+            "time=1797834083\nfault=UnexpectedExit\nfailures=3\nworker_state=proxy:PermissionDenied\n"
+        );
         let statuses = statuses.into_inner().unwrap();
         assert!(
             statuses
@@ -366,6 +388,7 @@ mod daemon {
     fn a_failed_latch_write_stops_the_daemon() {
         let (exe, args) = sh("exit 1");
         let stop = AtomicBool::new(false);
+        let mut failed = 0;
         // SAFETY: As above.
         let result = unsafe {
             daemon(
@@ -375,9 +398,10 @@ mod daemon {
                 || Ok(Gate::OPEN),
                 || Err(io::ErrorKind::PermissionDenied.into()),
                 &stop,
-                |_| {},
+                |status, _| failed = status.failures,
             )
         };
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(failed, 3);
     }
 }

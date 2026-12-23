@@ -171,8 +171,16 @@ fn run(command: Command<'_>) -> ExitCode {
                 || earkey_supervisor::store::read_gate(&store),
                 || earkey_supervisor::store::persist_latch(&store),
                 &STOP,
-                |text| {
-                    let _ = store.write_runtime(earkey_policy::store::Runtime::Supervisor, text);
+                |status, failed| {
+                    use earkey_policy::store::Runtime;
+                    use earkey_worker::session::{daemon_status, failure_status};
+                    let _ = store.write_runtime(Runtime::Supervisor, &daemon_status(status));
+                    if failed {
+                        let worker = store.read_runtime(Runtime::Worker).ok().flatten();
+                        let now = std::time::SystemTime::now();
+                        let text = failure_status(status, now, worker.as_deref());
+                        let _ = store.write_runtime(Runtime::Failure, &text);
+                    }
                 },
             )
         };

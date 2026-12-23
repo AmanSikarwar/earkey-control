@@ -9,6 +9,7 @@ import {
   describe,
   first,
   label,
+  lastFailure,
   parse,
   result,
   savedGroups,
@@ -147,7 +148,7 @@ function render() {
   const active = activeGeneration(s);
   $("active-generation").textContent = active === "0" ? "none reported" : active;
   $("failures").textContent = supervisor(s, "failures") ?? "unknown";
-  $("last-fault").textContent = supervisor(s, "last_fault") ?? "unknown";
+  $("last-fault").textContent = lastFailure(s);
 
   if (!usable) return;
   renderGroups(s);

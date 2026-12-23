@@ -20,6 +20,8 @@ pub const MAX_RUNTIME_BYTES: usize = 4096;
 pub enum Runtime {
     Worker,
     Supervisor,
+    /// The last worker failure, kept across daemon restarts.
+    Failure,
 }
 
 impl Runtime {
@@ -27,6 +29,7 @@ impl Runtime {
         match self {
             Self::Worker => (c"worker.status", c"worker.status.tmp"),
             Self::Supervisor => (c"supervisor.status", c"supervisor.status.tmp"),
+            Self::Failure => (c"failure.status", c"failure.status.tmp"),
         }
     }
 }

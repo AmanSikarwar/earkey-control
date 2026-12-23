@@ -77,6 +77,16 @@ export function supervisor(status: Status, field: string): string | undefined {
   return runtime(status, "supervisor", field);
 }
 
+/** The saved last failure, which survives a restart, or the running service's last fault. */
+export function lastFailure(status: Status): string {
+  const field = (name: string) => runtime(status, "last_failure", name);
+  const fault = field("fault");
+  if (!fault) return supervisor(status, "last_fault") ?? "unknown";
+  const time = Number(field("time"));
+  const when = time > 0 ? `, ${new Date(time * 1000).toLocaleString()}` : "";
+  return `${fault}${when} (worker: ${field("worker_state") ?? "none"})`;
+}
+
 function activeReport(status: Status): RegExpMatchArray | null {
   const phase = supervisor(status, "phase");
   if (phase !== "Running" && !phase?.startsWith("Stopping ")) return null;

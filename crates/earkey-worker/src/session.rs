@@ -19,7 +19,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Initial production deadlines, chosen from the drill and proxy measurements:
 /// Android opened the proxy about 7 s after creation at early boot, pause took
@@ -369,13 +369,34 @@ pub fn daemon_status(status: &earkey_supervisor::Status) -> String {
     )
 }
 
+/// `failure.status` text for a failure at `time`, with the worker's last reported state.
+pub fn failure_status(
+    status: &earkey_supervisor::Status,
+    time: SystemTime,
+    worker: Option<&str>,
+) -> String {
+    format!(
+        "time={}\nfault={}\nfailures={}\nworker_state={}\n",
+        time.duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs()),
+        status
+            .last_fault
+            .map_or("none".into(), |fault| format!("{fault:?}")),
+        status.failures,
+        worker
+            .and_then(|text| text.lines().find_map(|line| line.strip_prefix("state=")))
+            .unwrap_or("none"),
+    )
+}
+
 /// Unbounded supervision for the module service.
 ///
 /// The restart latch is persisted through `persist_latch`; a failed write is
 /// returned so the service stops instead of continuing unlatched. A latch is
 /// cleared in the supervisor only after the stored latch has been cleared by
 /// the operator. `stop` closes the gate, and the function returns once no
-/// worker runs. `status` receives a snapshot on every change.
+/// worker runs. `status` receives a snapshot on every change, and whether it
+/// newly counted a failure, even when the latch write then fails.
 ///
 /// # Safety
 /// As for [`Adapter::new`]: nothing else may reap this process's children.
@@ -386,7 +407,7 @@ pub unsafe fn daemon(
     gate: impl FnMut() -> io::Result<Gate>,
     persist_latch: impl FnMut() -> io::Result<()>,
     stop: &AtomicBool,
-    mut status: impl FnMut(&str),
+    mut status: impl FnMut(&earkey_supervisor::Status, bool),
 ) -> io::Result<Phase> {
     let mut host = DaemonHost {
         gate,
@@ -399,15 +420,16 @@ pub unsafe fn daemon(
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, format!("{error:?}")))?;
     // SAFETY: Forwarded from the caller's contract.
     let mut adapter = unsafe { Adapter::new() };
-    let mut last = String::new();
+    let mut last: Option<earkey_supervisor::Status> = None;
     loop {
-        adapter.step(&mut supervisor, &mut host, TICK)?;
+        let step = adapter.step(&mut supervisor, &mut host, TICK);
         let snapshot = supervisor.status();
-        let text = daemon_status(&snapshot);
-        if text != last {
-            status(&text);
-            last = text;
+        if last != Some(snapshot) {
+            let failures = last.map_or(0, |last| last.failures);
+            status(&snapshot, snapshot.failures > failures);
+            last = Some(snapshot);
         }
+        step?;
         let stopping = stop.load(std::sync::atomic::Ordering::SeqCst);
         match snapshot.phase {
             Phase::Unsafe(_) => return Ok(snapshot.phase),

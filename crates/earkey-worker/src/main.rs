@@ -88,7 +88,11 @@ fn run(command: Command<'_>) -> ExitCode {
                 exe,
                 vec!["run".into()],
                 earkey_worker::session::LIMITS,
-                || earkey_supervisor::store::read_gate(&store),
+                || {
+                    let mut gate = earkey_supervisor::store::read_gate(&store)?;
+                    gate.paused |= shutting_down();
+                    Ok(gate)
+                },
                 || earkey_supervisor::store::persist_latch(&store),
                 &STOP,
                 |status, failed| {
@@ -157,6 +161,14 @@ fn run(command: Command<'_>) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Android sets this property once a shutdown or reboot begins.
+#[cfg(target_os = "android")]
+fn shutting_down() -> bool {
+    let mut value = [0; libc::PROP_VALUE_MAX as usize];
+    // SAFETY: The name is NUL-terminated and the buffer has the required size.
+    unsafe { libc::__system_property_get(c"sys.powerctl".as_ptr(), value.as_mut_ptr()) > 0 }
 }
 
 /// Runs one root control operation against the private store.

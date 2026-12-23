@@ -242,3 +242,17 @@ Alpha.9 resets the failure count after a 10-minute healthy run ([decision 0006](
 The packaging host had the same Node 26.15.1, npm 11.21.3 and Python 3.14.6 as for alpha.8. Module tests (8), preflight tests (16 and 23), WebUI tests (6) and the macOS Rust workspace (76) pass. The page was viewed in a desktop browser at 375 pixels wide with sample status data, and the last failure wrapped without overflow.
 
 Not installed on the phone. The phone run still has to show that the update keeps the settings and that blocking works. Neither the count reset nor the saved failure has been seen on the phone.
+
+### Alpha.9 install and button signal check (23 December 2026)
+
+Authorized run on ROM `PixelOS_sweet-17.0-20261208-1732` and kernel `g8ad4a0adf65f`. Alpha.9 was installed over alpha.8 with the pinned ZIP. After a reboot the settings and enrollment were unchanged, and Block all was active with no failures and a clear latch.
+
+The maintainer first reported that no button acted, then that the buttons on these earphones are physically damaged. With EarKey paused, a 154-second recording of the earphone input held no events after the maintainer pressed the buttons. The recording method passed a control check. The "no action" reports for alpha.8 and alpha.9 are therefore **inconclusive**: nothing shows that a press reached EarKey. When the buttons failed is unknown. The settings were restored at generation 69 with Block all active.
+
+### 0.2.0-beta.1 package (23 December 2026)
+
+The beta contains decisions [0007](decisions/0007-shorted-and-noisy-buttons.md) to [0010](decisions/0010-public-beta.md). Two clean builds from `83b8ab3` produced identical 883,448-byte workers, SHA-256 `8c737825ec46d7d8e54132b33c6aea89834bc978183835a045b64cc46f9efe76`. The NDK revision matched the pin. The ELF is an AArch64 PIE with `/system/bin/linker64`, the API 31 note, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 91 imports are in the API 31 stubs, and no host paths were found.
+
+The ZIP `earkey-control-0.2.0-beta.1.zip` is 475,241 bytes, SHA-256 `0038c1a73327b36b0fbf3d4559d7893d74f9158c2d5f049dd6abead46ff73e31`, with two byte-identical builds from package commit `4ce4353`. The packaging host had Node 26.15.1, npm 11.21.3 and Python 3.14.6.
+
+Not installed on the phone and not published. The phone run still has to show that an update from alpha.9 keeps the settings, that the jack can be enrolled, that pause and the phone's own keys work, and that no failure is counted. A simulated press on the jack input can show whether Android is cut off from it, but that is not a real button press.

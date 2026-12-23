@@ -1,28 +1,69 @@
 # EarKey Control
 
-Configurable blocking of wired earphone button actions.
+Stops wired earphones from pressing their own buttons.
 
-**Stage 6 is in progress.** The KernelSU alpha provides accessory enrollment, Block all, Custom and pause through a root command interface. Alpha.2 passed basic Center blocking and both boot configurations on the earlier reforge kernel. The alpha.4 upgrade stopped at preflight when the phone reported a newer kernel. [Current device results](docs/discovery/reforge-revalidation-2026-11-11.md)
+A damaged cable or button can pause your music, change the volume, open the assistant or answer calls by itself. EarKey is a root module that hides those presses from Android. Sound and the microphone are not touched.
 
-Blocking applies to explicitly enrolled earphone controls. Controls are independently selectable where measured signals permit it. The reference Center signal also handles playback, track changes, the assistant and call actions, so blocking it affects those together. Full preservation of audio, microphone use, connection detection and unrelated input is part of [physical qualification](docs/validation-plan.md#physical-t01t28-matrix).
+**This is a beta.** It has been tested on one phone with one pair of earphones, and the newest version has not been tested with real button presses. Read [what is tested](#what-is-tested) first, and please [report how it works for you](https://github.com/AmanSikarwar/earkey-control/issues/new/choose).
 
-KernelSU is the first platform, followed by the Magisk and APatch design targets. Android 12 / API 31 and later is the design range. The Redmi Note 10 Pro with PixelOS, reforge `g9b21e3df6c0a`, ReSukiSU and Xiaomi Type-C wired earphones is **Experimental**. The updated kernel is **Unsupported** for interception by the current builds. [Compatibility matrix](docs/compatibility.md)
+## What you need
 
-## Installation and recovery
+- A rooted phone with KernelSU, Magisk or APatch
+- Android 12 or later on arm64
+- Wired earphones: Type-C, or 3.5 mm on phones that give the jack's buttons their own input
 
-Build the installable alpha ZIP using the [pinned recipe](docs/build.md#stage-6-module-package). A fresh install defaults to inactive. Device testing requires a matching profile and a reviewed plan for that environment. Public release remains pending.
+EarKey cannot help with:
+- Bluetooth earphones
+- Music that pauses because a bad cable briefly disconnects. No button is pressed then
+- 3.5 mm jacks that report buttons and plug detection together, which includes most MediaTek phones. EarKey refuses these, because blocking them would break headset detection
 
-Use **Pause now** in the WebUI or run `/data/adb/modules/earkey_control/bin/earkey-worker pause` as root. Check `status` for release confirmation. `disable-next-boot` provides a durable inactive setting. See [recovery](docs/recovery.md) for the manager and root paths.
+## Install
 
-## Project documents
+1. Download the ZIP from [Releases](https://github.com/AmanSikarwar/earkey-control/releases). GitHub's source ZIP does not install.
+2. Install it in your root manager and reboot. EarKey blocks nothing yet.
+3. Connect your earphones.
+4. Set it up:
+   - **KernelSU or APatch:** open EarKey Control's page, choose **Add Type-C earphones** or **Add 3.5 mm jack**, choose what to block, and press **Save**.
+   - **Magisk 28 or later:** press **Action** on the module. It adds the connected Type-C earphones and blocks every button.
+   - **Terminal**, as root. For the jack, use `jack` instead of `usb`:
 
-- [Contract and decision register](docs/project-contract.md), [Stage 0 review](docs/stage-0-review.md), and [staged backlog](docs/backlog.md)
-- [Requirements v1.1](docs/requirements/Wired_Earphone_Module_Agent_Specification.md) and [repository conventions](CONTRIBUTING.md)
-- [Architecture](docs/architecture.md), [initial decisions](docs/decisions/0001-initial-design.md), and [threat and failure model](docs/threat-model.md)
-- [Enrollment](docs/enrollment.md), [policy and migrations](docs/policy.md), and [root-manager adapters](docs/root-managers.md)
-- [Compatibility](docs/compatibility.md), [validation plan](docs/validation-plan.md), and [troubleshooting](docs/troubleshooting.md)
-- [Build conventions](docs/build.md), [release process](docs/releasing.md), [privacy](docs/privacy.md), and [research record](docs/research.md)
+```sh
+/data/adb/modules/earkey_control/bin/earkey-worker enroll usb
+/data/adb/modules/earkey_control/bin/earkey-worker apply block-all enable
+```
 
-The core is Rust, lifecycle scripts use BusyBox ash, and the offline KernelSU WebUI uses TypeScript compiled to JavaScript with HTML and CSS. Cargo, Rust 1.99.1 and Android NDK r28c build the arm64 worker. See the [build and validation commands](docs/build.md).
+**Block all** blocks every button on the earphones. **Custom** blocks only the ones you choose. The center button usually sends one signal for play, calls and the assistant, so those can only be blocked together.
 
-Licensed under [MIT](LICENSE). The public repository is [AmanSikarwar/earkey-control](https://github.com/AmanSikarwar/earkey-control). Release publication is deferred until implementation and the specification's acceptance gates are complete. See [SECURITY.md](SECURITY.md) for private reporting status and the [stage review](docs/stage-0-review.md) for actual repository setup.
+The page shows how many presses were blocked since you connected. If that number rises while nothing happens on the phone, EarKey is working.
+
+## Pause, recover, remove
+
+- **Pause:** press **Pause now** on the page, or **Action** in the manager, or run `earkey-worker pause` with the full path above. The buttons work normally again.
+- **Keep it off after reboot:** press **Keep off, including after reboot** on the page, or run `earkey-worker disable-next-boot`.
+- **Remove:** remove the module in the manager and reboot. This also deletes EarKey's settings.
+
+After three failures in a row EarKey turns itself off. The page then offers **Clear and restart**. One press can still get through when you connect the earphones or change settings. More in [recovery](docs/recovery.md) and [troubleshooting](docs/troubleshooting.md).
+
+## What is tested
+
+| Setup | Status |
+| --- | --- |
+| Redmi Note 10 Pro, Android 17, ReSukiSU, Xiaomi Type-C earphones | Experimental. Earlier versions blocked real, counted presses in November 2026. The buttons on that pair have since failed, so newer versions have not been tested with real presses |
+| Other phones and Type-C earphones | Untested |
+| 3.5 mm jack | Untested |
+| Magisk and APatch | Untested |
+
+[Full compatibility record](docs/compatibility.md)
+
+## Privacy
+
+EarKey works offline and sends nothing. It counts blocked presses for the current connection and keeps no history of them. A report is made only when you ask for one, and you decide whether to share it. [Privacy](docs/privacy.md)
+
+## For developers
+
+- [Architecture](docs/architecture.md), [settings format](docs/policy.md) and [enrollment](docs/enrollment.md)
+- [Root managers](docs/root-managers.md), [threat model](docs/threat-model.md) and [decisions](docs/decisions)
+- [Build](docs/build.md), [release process](docs/releasing.md), [validation plan](docs/validation-plan.md) and [contributing](CONTRIBUTING.md)
+- [Requirements v1.1](docs/requirements/Wired_Earphone_Module_Agent_Specification.md), [project contract](docs/project-contract.md), [Stage 0 review](docs/stage-0-review.md), [Stage 6 record](docs/stage-6-plan.md), [backlog](docs/backlog.md) and [research](docs/research.md)
+
+The core is Rust, the module scripts are ash, and the page is TypeScript. Report security problems [privately](SECURITY.md). Licensed under [MIT](LICENSE).

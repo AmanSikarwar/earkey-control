@@ -1,6 +1,6 @@
 # Security policy
 
-No executable or release exists. No version is currently supported as an installed product.
+Security fixes go into the newest pre-release. Older versions are not supported.
 
 **Private vulnerability reporting is enabled**, verified through GitHub's API on 4 November 2026. Use [Report a vulnerability](https://github.com/AmanSikarwar/earkey-control/security/advisories/new) in the public repository's Security → Advisories section to contact the maintainer privately.
 

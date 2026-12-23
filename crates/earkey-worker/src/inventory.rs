@@ -23,6 +23,7 @@ pub struct Observation {
     pub event: String,
     pub instance: NodeInstance,
     pub usb: Option<UsbHid>,
+    pub jack: bool,
     pub is_virtual: bool,
     pub input_id: [u16; 4],
     pub name: String,
@@ -38,6 +39,7 @@ impl Observation {
         Candidate {
             instance: self.instance,
             usb: self.usb,
+            jack: self.jack,
             is_virtual: self.is_virtual,
             input_id: self.input_id,
             name: &self.name,
@@ -99,6 +101,7 @@ fn observe(sys: &Path, dev: &Path, virtual_root: &Path, event: String) -> io::Re
     Ok(Observation {
         instance,
         usb: usb_ancestry(input)?,
+        jack: is_jack(input),
         is_virtual: real.starts_with(virtual_root),
         input_id,
         name,
@@ -111,6 +114,18 @@ fn observe(sys: &Path, dev: &Path, virtual_root: &Path, event: String) -> io::Re
         properties: bitmap(input.join("properties"))?,
         event,
     })
+}
+
+/// ALSA registers a jack input directly under its card, as `sound/cardN/inputM`.
+fn is_jack(input: &Path) -> bool {
+    let mut parents = input
+        .ancestors()
+        .skip(1)
+        .map(|path| path.file_name().and_then(|name| name.to_str()));
+    let card = parents.next().flatten();
+    card.and_then(|name| name.strip_prefix("card"))
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+        && parents.next().flatten() == Some("sound")
 }
 
 /// Accepts only `usb-device/interface/BBBB:VVVV:PPPP.N/input/inputM` where `usbhid`

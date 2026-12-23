@@ -1,11 +1,11 @@
 #![no_main]
 
-use earkey_policy::identity::{Accessory, Candidate, LinuxKey, NodeInstance, UsbHid};
+use earkey_policy::identity::{Accessory, Candidate, Kind, LinuxKey, NodeInstance, UsbHid};
 use earkey_policy::policy::Policy;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {
-    let enrollments = [Accessory::from_candidate(&Candidate {
+    let enrollments = [Accessory::from_candidate(Kind::Usb, &Candidate {
         instance: NodeInstance {
             filesystem_device: 0,
             inode: 0,

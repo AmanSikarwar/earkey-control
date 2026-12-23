@@ -7,7 +7,7 @@
 
 use crate::inventory;
 use crate::selection::Selection;
-use earkey_policy::identity::{Accessory, Group};
+use earkey_policy::identity::{Accessory, Group, Kind};
 use earkey_policy::policy::{Policy, RecoveryLatch};
 use earkey_policy::store::{RecoveryOperation, Runtime, Store, StoreError};
 use std::io;
@@ -31,14 +31,14 @@ impl From<StoreError> for ControlError {
     }
 }
 
-/// Enrolls every connected input that qualifies, and returns their IDs.
-pub fn enroll(store: &Store, root: &Path) -> Result<Vec<String>, ControlError> {
+/// Enrolls every connected input of this kind that qualifies, and returns their IDs.
+pub fn enroll(store: &Store, root: &Path, kind: Kind) -> Result<Vec<String>, ControlError> {
     let nodes = inventory::scan(&root.join("sys"), &root.join("dev"))
         .map_err(|error| ControlError::Inventory(error.kind()))?;
     let mut found: Vec<Accessory> = Vec::new();
     let mut refused = Vec::new();
     for node in &nodes {
-        match Accessory::from_candidate(&node.candidate()) {
+        match Accessory::from_candidate(kind, &node.candidate()) {
             Ok(accessory) if found.iter().any(|other| other.id() == accessory.id()) => {
                 return Err(ControlError::AmbiguousCandidates);
             }

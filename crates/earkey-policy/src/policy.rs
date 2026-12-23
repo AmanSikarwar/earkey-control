@@ -337,47 +337,47 @@ impl Policy {
             .collect()
     }
 
-    /// Selects eligible nodes from a complete inventory before opening them.
-    pub fn targets(&self, inventory: &[Candidate<'_>]) -> Result<Vec<Target>, MatchError> {
+    /// Finds the connected input of one profile. Other profiles cannot affect the result.
+    pub fn target(
+        &self,
+        profile_index: usize,
+        inventory: &[Candidate<'_>],
+    ) -> Result<Option<Target>, MatchError> {
         let recovery = self.data.recovery;
+        let Some(accessory) = self.accessories.get(profile_index) else {
+            return Ok(None);
+        };
         if !self.data.enabled
             || recovery.paused
             || recovery.boot_disabled
             || recovery.latch != RecoveryLatch::Clear
+            || !self.data.profiles[profile_index].enabled
+            || self.blocked_groups(profile_index).is_empty()
         {
-            return Ok(vec![]);
+            return Ok(None);
         }
 
-        let mut targets = Vec::new();
-        for (profile_index, accessory) in self.accessories.iter().enumerate() {
-            if !self.data.profiles[profile_index].enabled
-                || self.blocked_groups(profile_index).is_empty()
-            {
-                continue;
-            }
-
-            let mut matches = inventory
-                .iter()
-                .filter(|device| accessory.matches_identity(device));
-            if let Some(device) = matches.next() {
-                if matches.next().is_some() {
-                    return Err(MatchError::Ambiguous);
-                }
-                if !accessory.matches_capabilities(device) {
-                    return Err(MatchError::ChangedCapabilities);
-                }
-                targets.push(Target {
-                    generation: self.generation(),
-                    instance: device.instance,
-                    profile_index,
-                });
-            }
+        let mut matches = inventory
+            .iter()
+            .filter(|device| accessory.matches_identity(device));
+        let Some(device) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Err(MatchError::Ambiguous);
         }
-        Ok(targets)
+        if !accessory.matches_capabilities(device) {
+            return Err(MatchError::ChangedCapabilities);
+        }
+        Ok(Some(Target {
+            generation: self.generation(),
+            instance: device.instance,
+            profile_index,
+        }))
     }
 
     /// Checks observations from the opened descriptor and an independently refreshed inventory.
-    /// A reconnect requires a new target from `targets`.
+    /// A reconnect requires a new target from `target`.
     pub fn revalidate(
         &self,
         target: &Target,
@@ -389,6 +389,9 @@ impl Policy {
         };
         Ok(opened.instance == target.instance
             && accessory.matches_capabilities(opened)
-            && self.targets(current_inventory)?.contains(target))
+            && self
+                .target(target.profile_index, current_inventory)?
+                .as_ref()
+                == Some(target))
     }
 }

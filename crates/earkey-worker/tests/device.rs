@@ -85,6 +85,7 @@ fn observation(instance: NodeInstance) -> Observation {
         event: "event5".into(),
         instance,
         usb: None,
+        jack: false,
         is_virtual: false,
         input_id: [0; 4],
         name: String::new(),

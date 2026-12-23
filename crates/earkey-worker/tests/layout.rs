@@ -35,6 +35,7 @@ fn observation() -> Observation {
             character_device: 0,
         },
         usb: None,
+        jack: false,
         is_virtual: false,
         input_id: [3, 0x20, 0x0b21, 0x0201],
         name: "Generic Xiaomi Type-C Earphones 1".into(),

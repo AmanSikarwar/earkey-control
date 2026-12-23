@@ -498,7 +498,9 @@ fn the_policy_loop_blocks_reloads_survives_unplug_and_stops() {
         assert!(read_keys(&mut output, Duration::from_millis(300)).is_empty());
         assert_eq!(
             store.read_runtime(Runtime::Worker).unwrap().as_deref(),
-            Some("state=active:generation=1:blocked=Center\nactive_generation=1\n")
+            Some(
+                "state=active:generation=1:blocked=Center\nactive_generation=1\nblocked_presses=Center:0\n"
+            )
         );
 
         android.store(false, Ordering::SeqCst);
@@ -548,6 +550,29 @@ fn the_policy_loop_blocks_reloads_survives_unplug_and_stops() {
                 report.text()
             );
             thread::sleep(Duration::from_millis(20));
+        }
+
+        thread::sleep(Duration::from_millis(100));
+        source.emit(&center(1));
+        apply(&store, &Selection::parse("center").unwrap(), Some(true)).unwrap();
+        let mut output = proxy_reader(&report, 3);
+        thread::sleep(Duration::from_millis(100));
+        source.emit(&center(1));
+        source.emit(&volume_up(1));
+        source.emit(&volume_up(0));
+        assert_eq!(
+            read_keys(&mut output, Duration::from_millis(300)),
+            [(0x73, 1), (0x73, 0)],
+            "a shorted blocked key must not hold up a saved change"
+        );
+        let end = Instant::now() + Duration::from_secs(8);
+        while !store
+            .read_runtime(Runtime::Worker)
+            .unwrap()
+            .is_some_and(|text| text.ends_with("blocked_presses=Center:1\n"))
+        {
+            assert!(Instant::now() < end, "blocked presses were not counted");
+            thread::sleep(Duration::from_millis(50));
         }
 
         stop.store(true, Ordering::SeqCst);

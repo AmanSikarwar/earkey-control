@@ -4,6 +4,7 @@ import {
   type Status,
   activeGeneration,
   applyCommand,
+  blockedPresses,
   command,
   controls,
   describe,
@@ -147,6 +148,7 @@ function render() {
   $("saved-generation").textContent = first(s, "saved_generation") ?? "none";
   const active = activeGeneration(s);
   $("active-generation").textContent = active === "0" ? "none reported" : active;
+  $("blocked-presses").textContent = blockedPresses(s);
   $("failures").textContent = supervisor(s, "failures") ?? "unknown";
   $("last-fault").textContent = lastFailure(s);
 

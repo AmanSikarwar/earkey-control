@@ -137,9 +137,10 @@ impl Engine {
         self.deadline
     }
 
-    /// No held keys, pending frame or unread records at a policy handoff.
+    /// No forwarded key, pending frame or unread records at a policy handoff.
+    /// A blocked key may still be held, because Android never saw its press.
     pub fn is_neutral(&self) -> bool {
-        self.pressed == 0
+        self.forwarding == 0
             && self.published == 0
             && self.deadline.is_none()
             && self.unread.is_empty()
@@ -231,9 +232,7 @@ impl Engine {
             if self.dropped {
                 return self.query_after_drop(source);
             }
-            if self.scan.is_some() {
-                return Err(Fault::MalformedFrame);
-            }
+            self.scan = None;
             if !self.frame.is_empty() || self.raw_count == 0 {
                 self.frame.push(event);
                 self.written = Some(0);
@@ -257,7 +256,7 @@ impl Engine {
             self.arm_deadline(now)?;
         }
         match (event.kind, event.code) {
-            (EV_MSC, MSC_SCAN) if self.scan.is_none() => self.scan = Some(event),
+            (EV_MSC, MSC_SCAN) => self.scan = Some(event),
             (EV_KEY, _) => self.accept_key(event)?,
             _ => return Err(Fault::MalformedFrame),
         }
@@ -290,13 +289,17 @@ impl Engine {
         }
 
         let down = self.pressed & bit != 0;
-        if event.value == 1 && !down {
-            self.pressed |= bit;
-            if self.frame_selection & bit == 0 {
-                self.forwarding |= bit;
+        match (event.value, down) {
+            (1, false) => {
+                self.pressed |= bit;
+                if self.frame_selection & bit == 0 {
+                    self.forwarding |= bit;
+                }
             }
-        } else if !down || !matches!(event.value, 0 | 2) {
-            return Err(Fault::MalformedFrame);
+            (0 | 2, true) => {}
+            // A key-state query flushes queued key records, so half of a pair can be missing.
+            (0..=2, _) => return Ok(()),
+            _ => return Err(Fault::MalformedFrame),
         }
         if self.forwarding & bit != 0 {
             self.frame.extend(scan);
@@ -351,7 +354,7 @@ impl Engine {
         }
     }
 
-    fn query_after_drop(&self, source: &mut impl Source) -> Result<(), Fault> {
+    fn query_after_drop(&mut self, source: &mut impl Source) -> Result<(), Fault> {
         let mut keys = [LinuxKey(0); 64];
         let count = source
             .query_pressed(&mut keys)
@@ -364,10 +367,20 @@ impl Engine {
             }
             down |= bit;
         }
-        // A key snapshot cannot recover lost transitions, scans or repeat ownership.
-        Err(Fault::SyncLost {
-            physical_keys_down: down.count_ones(),
-        })
+        // A key snapshot cannot recover lost transitions of a key Android sees as down.
+        if self.published != 0 {
+            return Err(Fault::SyncLost {
+                physical_keys_down: down.count_ones(),
+            });
+        }
+        // Presses found by the snapshot stay hidden through their release.
+        self.pressed = down;
+        self.forwarding = 0;
+        self.unread = 0..0;
+        self.raw_count = 0;
+        self.dropped = false;
+        self.deadline = None;
+        Ok(())
     }
 }
 

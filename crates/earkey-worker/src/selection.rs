@@ -1,6 +1,6 @@
 //! Blocked-group selections and their disclosed effects.
 
-use earkey_policy::identity::{Evidence, Group};
+use earkey_policy::identity::{Evidence, Group, LinuxKey};
 
 /// Which measured control groups a session blocks.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,6 +43,16 @@ impl Selection {
             Self::Groups(groups) => groups.clone(),
         }
     }
+}
+
+/// The keys that blocking `groups` hides from Android.
+pub fn blocked_keys(evidence: Evidence, groups: &[Group]) -> Vec<LinuxKey> {
+    evidence
+        .controls()
+        .iter()
+        .filter(|control| groups.contains(&control.group))
+        .map(|control| control.linux)
+        .collect()
 }
 
 /// Disclosed effects of blocking `groups`, including shared center behavior.

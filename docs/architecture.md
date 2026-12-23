@@ -45,7 +45,7 @@ The engine buffers one input batch and one output frame, up to 64 records each. 
 
 The session exposes an incomplete-frame or output deadline to its caller and fails after eight consecutive interrupted operations. It advances past each accepted output prefix and waits for sink readiness on backpressure. The caller must wake it by the deadline even if the descriptor stays quiet. Tests use a 100 ms stall limit. Stage 4 must select and verify the production deadline together with independent supervision.
 
-On `SYN_DROPPED`, the engine discards the partial frame and consumes through the next report within the frame and deadline bounds. It queries current key state, then returns a terminal fault. A snapshot alone cannot reconstruct lost press decisions or scan association. The engine reports which keys may be down on the proxy for cleanup. The worker must destroy the proxy and release the physical node, then start any retry from a fresh verified neutral session. [Linux input protocol](https://docs.kernel.org/input/event-codes.html)
+On `SYN_DROPPED`, the engine discards the partial frame and consumes through the next report within the frame and deadline bounds. It then queries current key state. If no forwarded key is down, it continues from that state, and a key found down stays hidden until its release. Otherwise it returns a terminal fault, because a snapshot cannot reconstruct the lost transitions of a key Android sees as down. The engine reports which keys may be down on the proxy for cleanup. The worker then destroys the proxy, releases the physical node and starts again from a fresh session, without counting a failure ([decision 0007](decisions/0007-shorted-and-noisy-buttons.md)). [Linux input protocol](https://docs.kernel.org/input/event-codes.html)
 
 ## Worker inventory
 
@@ -72,7 +72,7 @@ An `Observation` lends itself to the policy matcher as a `Candidate`. The caller
 `earkey_worker::forward` runs one session over the host engine:
 - `NativeSource` reads whole native `input_event` records from the opened non-blocking node, rejecting a partial record, and answers key-state queries with `EVIOCGKEY`.
 - `ProxySink` writes whole records to the proxy. Timestamps are zero, and uinput stamps them on write.
-- `run` takes the `EVIOCGRAB` grab only once the proxy exists. It discards the descriptor's pre-grab queue, because those records already reached Android, and returns `NotNeutral` if that queue held a key event or any key is down.
+- `run` takes the `EVIOCGRAB` grab only once the proxy exists. A blocked key that is already down is released for Android on the physical node first. The grab counts only if no press was queued around it and no key is down after it; otherwise `run` releases it and retries a bounded number of times. It returns `NotNeutral` if an allowed key is down or the retries run out.
 - It then drives the engine with `poll`, bounded by the engine deadline, a tick and, for the diagnostic sessions only, a 15-minute session limit. It calls `progress` with a strictly increasing counter from the loop itself, including idle waits, and stops as soon as the stop flag is set.
 - On every exit, it writes key-up and report records for every key the engine may have forwarded, then releases the grab.
 - It fills a `Tally` with the key records read from the physical node and written to the proxy, by code and value, and the number of keys released at cleanup. The passthrough worker reports these counts; it never logs individual events or timestamps.
@@ -103,10 +103,10 @@ Each write reports the saved generation only. The active generation needs the wo
 `earkey-worker run` ([Stage 6 plan](stage-6-plan.md)) is the long-running child the supervisor daemon will start. It re-checks the gate before opening anything, computes the `Generic.kl` digest once, sends the started frame, and sends a strictly increasing progress counter on every pass and during forwarding. Each pass:
 1. Loads the enrollments and the policy verified against them. It waits while the policy is unreadable (`policy:…`), disabled (`disabled`), or paused, boot-disabled or latched (`recovery_inactive`).
 2. Scans the inventory, marks layout overrides, and asks `Policy::targets`. It waits if there is no target (`waiting_accessory`) or the targets are refused (`refused:…`). Only the first target is used for now.
-3. Opens the target, revalidates it against the descriptor and a fresh inventory, and requires no key down (`not_neutral`).
+3. Opens the target, revalidates it against the descriptor and a fresh inventory, and requires no allowed key down (`not_neutral`).
 4. Creates the decision-0004 proxy, waits for readiness, and forwards with the policy's blocked groups for that profile (`active:generation=N:blocked=…`). The session has no time limit.
 
-A watcher thread sets the session's interrupt on `SIGTERM` or when the saved generation changes, so a new policy is applied by reacquiring at the next neutral boundary. A disconnect or read fault returns to waiting (`disconnected`) rather than failing. A grab conflict (`EBUSY`) is reported and waited on, never defeated. Any other session fault or a proxy creation failure exits with failure for the supervisor to count. Each session reports its tally (`worker_session=…`), and state lines are written only on change.
+A watcher thread sets the session's interrupt on `SIGTERM` or when the saved generation changes, so a new policy is applied by reacquiring at the next neutral boundary. A disconnect or read fault returns to waiting (`disconnected`) rather than failing, and so does a queue overflow during a forwarded press (`resync`). While active, `worker.status` also counts the presses hidden per blocked control (`blocked_presses`). A grab conflict (`EBUSY`) is reported and waited on, never defeated. Any other session fault or a proxy creation failure exits with failure for the supervisor to count. Each session reports its tally (`worker_session=…`), and state lines are written only on change.
 
 ## Supervisor daemon and runtime status
 

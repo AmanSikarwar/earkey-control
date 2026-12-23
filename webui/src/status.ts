@@ -87,6 +87,19 @@ export function lastFailure(status: Status): string {
   return `${fault}${when} (worker: ${field("worker_state") ?? "none"})`;
 }
 
+/** Presses hidden from Android since the earphones connected, as `Center 3, Volume Up 0`. */
+export function blockedPresses(status: Status): string {
+  const counts = activeReport(status) && runtime(status, "worker", "blocked_presses");
+  if (!counts) return "none reported";
+  return counts
+    .split(",")
+    .map((entry) => {
+      const [group, count] = entry.split(":");
+      return `${GROUP_FROM_STATUS[group] ? label(GROUP_FROM_STATUS[group]) : group} ${count}`;
+    })
+    .join(", ");
+}
+
 function activeReport(status: Status): RegExpMatchArray | null {
   const phase = supervisor(status, "phase");
   if (phase !== "Running" && !phase?.startsWith("Stopping ")) return null;
@@ -198,13 +211,14 @@ export function describe(status: Status | null): Description {
     case "disconnected":
       return { state: "Waiting for earphones", reason: "Connect the enrolled earphones." };
     case "not_neutral":
-      return { state: "Discovering", reason: "Release every earphone button." };
+      return { state: "Discovering", reason: "Release the earphone buttons you allow." };
     case "grab_conflict":
       return { state: "Fault", reason: "Another app is holding the earphones." };
     case "":
     case "disabled":
     case "discovering":
     case "recovery_inactive":
+    case "resync":
     case "stopped":
       return { state: "Discovering", reason: "Applying the saved settings." };
     default:

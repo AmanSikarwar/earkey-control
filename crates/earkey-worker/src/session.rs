@@ -128,7 +128,7 @@ pub fn worker(
         FORWARD,
         stop,
         &mut tally,
-        |counter| {
+        |counter, _| {
             last = counter;
             let started = if counter == 1 {
                 frames.write_all(&started_frame())

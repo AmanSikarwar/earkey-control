@@ -68,6 +68,11 @@ def main():
     files = {
         "module.prop": ((MODULE / "module.prop").read_bytes(), 0o644),
         "customize.sh": ((MODULE / "customize.sh").read_bytes(), 0o644),
+        "action.sh": ((MODULE / "action.sh").read_bytes(), 0o755),
+        "META-INF/com/google/android/update-binary":
+            ((MODULE / "META-INF/com/google/android/update-binary").read_bytes(), 0o755),
+        "META-INF/com/google/android/updater-script":
+            ((MODULE / "META-INF/com/google/android/updater-script").read_bytes(), 0o644),
         "service.sh": ((MODULE / "service.sh").read_bytes(), 0o755),
         "uninstall.sh": ((MODULE / "uninstall.sh").read_bytes(), 0o755),
         "skip_mount": (b"", 0o644),

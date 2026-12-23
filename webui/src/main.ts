@@ -30,7 +30,7 @@ let dirty = false;
 let requestedGeneration: string | undefined;
 
 function exec(line: string): string {
-  if (!window.ksu) throw new Error("KernelSU bridge unavailable");
+  if (!window.ksu) throw new Error("Root manager bridge unavailable");
   return window.ksu.exec(`timeout -s KILL 15 ${line} 2>&1`);
 }
 

@@ -93,10 +93,15 @@ fn run(command: Command<'_>) -> ExitCode {
                 &STOP,
                 |status, failed| {
                     use earkey_policy::store::Runtime;
-                    use earkey_worker::session::{daemon_status, failure_status};
+                    use earkey_worker::session::{
+                        daemon_status, failure_status, stopped_from_outside,
+                    };
                     let _ = store.write_runtime(Runtime::Supervisor, &daemon_status(status));
                     if failed {
                         let worker = store.read_runtime(Runtime::Worker).ok().flatten();
+                        if stopped_from_outside(status, worker.as_deref()) {
+                            return;
+                        }
                         let now = std::time::SystemTime::now();
                         let text = failure_status(status, now, worker.as_deref());
                         let _ = store.write_runtime(Runtime::Failure, &text);

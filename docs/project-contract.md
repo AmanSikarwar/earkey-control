@@ -76,6 +76,7 @@ Do not reopen these approvals without a concrete conflict or measured reason and
 | D18 | Reference Stage 1 incoming-call volume double presses | Closed on 7 November on the maintainer’s report that double-pressing an inline volume button silenced the ringtone and showed the slider. The planned capture is waived. Per-tap effects and module acceptance remain unverified |
 | D19 | Reference Stage 1 unrelated-input baseline | Waived on 7 November at the maintainer’s request because a separate device was unavailable. Functional result is Not run. T11 remains required for module acceptance |
 | D20 | Remaining reference Stage 1 call baseline checks | Waived on 7 November at the maintainer’s request because a test call was unavailable. The planned isolated incoming volume-tap capture and connected-call microphone-route follow-up are Not run. T08 remains a physical module gate |
+| D21 | Public beta before full acceptance | Confirmed 23 December: publish a GitHub pre-release once it is built, host tests pass and it installs on the reference phone, even without a real button press. This changes D03 for pre-releases only. [Decision 0010](decisions/0010-public-beta.md) |
 
 The maintainer resolved D01–D03 in this chat; no further Stage 0 product decision is requested. Other items have later explicit gates. Research ambiguity concerning APatch metamodules is recorded in [research](research.md); it does not justify altering the baseline.
 

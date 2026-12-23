@@ -242,3 +242,74 @@ Alpha.9 resets the failure count after a 10-minute healthy run ([decision 0006](
 The packaging host had the same Node 26.15.1, npm 11.21.3 and Python 3.14.6 as for alpha.8. Module tests (8), preflight tests (16 and 23), WebUI tests (6) and the macOS Rust workspace (76) pass. The page was viewed in a desktop browser at 375 pixels wide with sample status data, and the last failure wrapped without overflow.
 
 Not installed on the phone. The phone run still has to show that the update keeps the settings and that blocking works. Neither the count reset nor the saved failure has been seen on the phone.
+
+### Alpha.9 install and button signal check (23 December 2026)
+
+Authorized run on ROM `PixelOS_sweet-17.0-20261208-1732` and kernel `g8ad4a0adf65f`. Alpha.9 was installed over alpha.8 with the pinned ZIP. After a reboot the settings and enrollment were unchanged, and Block all was active with no failures and a clear latch.
+
+The maintainer first reported that no button acted, then that the buttons on these earphones are physically damaged. With EarKey paused, a 154-second recording of the earphone input held no events after the maintainer pressed the buttons. The recording method passed a control check. The "no action" reports for alpha.8 and alpha.9 are therefore **inconclusive**: nothing shows that a press reached EarKey. When the buttons failed is unknown. The settings were restored at generation 69 with Block all active.
+
+### 0.2.0-beta.1 package (23 December 2026)
+
+The beta contains decisions [0007](decisions/0007-shorted-and-noisy-buttons.md) to [0010](decisions/0010-public-beta.md). Five packages with this version were built, and none was published:
+
+| Worker commit | ZIP SHA-256 | Fate |
+| --- | --- | --- |
+| `83b8ab3` | `0038c1a7…3e31` | Never installed. Suspend could make a healthy worker look stalled |
+| `dc1f19d` | `939d76bd1a16b76100a2d79639bfd9868c1bdb925835c7968d7df45638d4a616` | Installed for the run below. Records a false failure at reboot |
+| `f11b4be` | `985dd9265f609b503964d0701e0be5f73ff939ea413f415f00a83db218b037ef` | Installed, see below. Still records a false failure at reboot |
+| `9098e44` | `4b500486c665103d4c239d3f8e807d70f680c9b9bdfe7a05d8e7a87fb639fba7` | Installed, see below. Still records a false failure at reboot |
+| `7baff73` | `2d012198ad3840bda051637a1c63ed214c15ff0c6e71c9997b43a466ce279883` | **Current candidate.** Installed, all checks below passed |
+
+Two clean builds from `7baff73` produced identical 883,144-byte workers, SHA-256 `05be9006c0a3c831b3e4ea037c699125a36fc716c8dd03c5f5fea6aca8862a3c`. The ELF is an AArch64 PIE with `/system/bin/linker64`, four `LOAD` segments aligned to `0x4000`, `BIND_NOW`, and only `libc.so` and `libdl.so`. All 91 imports are in the API 31 stubs, and no host paths were found. The ZIP `earkey-control-0.2.0-beta.1.zip` is 475,726 bytes, with two byte-identical builds from package commit `95efadc`. The packaging host had Node 26.15.1, npm 11.21.3 and Python 3.14.6.
+
+### 0.2.0-beta.1 install (23 December 2026)
+
+Authorized run with the `dc1f19d` package on ROM `PixelOS_sweet-17.0-20261208-1732` and kernel `g8ad4a0adf65f`. No Type-C earphones were connected.
+
+| Step | Result |
+| --- | --- |
+| Before | Alpha.9 had recorded one `ProgressStalled` failure at 21:14:45 while the phone was dozing with no earphones connected. In the kernel log from later that evening, suspend froze all processes for up to 0.49 s at a time and for up to 88% of one second. The log no longer covered 21:14, so suspend is the likely cause, not a proven one |
+| Update | Installed over alpha.9 with the pinned ZIP and worker digests, then one reboot. Generation 69, Block all and the enrollment were kept, and the worker waited for the earphones with no failures |
+| Reboot record | Alpha.9 saved an `UnexpectedExit` failure one second after the reboot began, which overwrote the `ProgressStalled` record. See the restart below |
+| Pause and settings format | Pause stopped the worker and wrote schema 2, with the schema 1 file kept as `policy.v1.json`. Resume restored Block all |
+| Report | Named the three jack inputs with their reasons, counted six other inputs, and contained no serial number |
+| Jack | `enroll jack` accepted the `Button Jack` input. After `apply block-all enable` it was active next to the waiting Type-C entry |
+| Simulated presses | Five Volume Down presses were written to the jack input with `sendevent` in each state. Android's input dispatcher received 10 of 10 events while paused and 0 of 10 while blocking, before and after. EarKey counted all five |
+
+The simulated presses show that Android is cut off from the input while EarKey blocks. They are not real button presses.
+
+The `f11b4be` package was then installed over the `dc1f19d` build with one more reboot, again with the pinned ZIP and worker digests. The four settings files were byte-identical afterwards. The jack was active at generation 78 when read 36 seconds after the kernel started, with no failures. The simulated press test gave the same result: 0 of 10 events while blocking, 10 of 10 while paused, and 0 of 10 after resume.
+
+The maintainer then unplugged the phone, restarted it from the power menu and used it normally:
+
+| Check | Result |
+| --- | --- |
+| Phone's own keys | The maintainer reported that volume up, volume down and power all worked while the jack was being blocked |
+| Suspend | 314 completed suspends in the 12 minutes before the next install, with no failure. Freezes again reached 0.49 s and 88% of one second. Alpha.9 had one failure in 74 minutes, so this supports the fix without proving it |
+| Shutdown | **Failed.** `f11b4be` handled this restart and still saved `UnexpectedExit`. The `sys.powerctl` check alone does not help, because the worker is ended before the supervisor sees the shutdown. Which process ends it is unknown |
+
+The `9098e44` worker kept a failure record until the restart 5 seconds later and dropped it if the phone was shutting down by then. It was installed over `f11b4be`, followed by two restarts:
+
+| Check | Result |
+| --- | --- |
+| Install | Pinned ZIP and worker digests matched. Settings were kept and the jack was active again after each restart |
+| Real crash | The worker was killed. The failure was saved with its time and the state `active`, and blocking resumed within 15 seconds |
+| Simulated presses | 0 of 10 events while blocking, before and after. 9 of 10 while paused; Android's list holds only its last ten entries, so one was probably pushed out |
+| Shutdown | **Failed again.** The second restart, handled by `9098e44`, still saved `UnexpectedExit` |
+
+All false records had the state `stopped`, which the worker writes only when it is asked to stop. Sending the worker a termination signal produced the same record without a restart. The `7baff73` worker does not save that case unless it trips the restart latch, and both earlier attempts are removed. It still counts as a failure. A host test covers the rule.
+
+The current package, worker `7baff73`, was then installed over `9098e44`, followed by two restarts:
+
+| Check | Result |
+| --- | --- |
+| Install | Pinned ZIP and worker digests matched. Settings, enrollments and Block all were kept through both restarts, and the jack was active again each time |
+| Real crash | The worker was killed. The failure was saved with the state `active`, and blocking resumed within 15 seconds |
+| Simulated presses | 0 of 10 events while blocking, 10 of 10 while paused, 0 of 10 after resume |
+| Shutdown | **Passed.** The second restart, handled by `7baff73`, left the crash record byte-identical |
+| Requested stop | A termination signal to the worker also left the record unchanged, and blocking resumed |
+
+A shutdown still counts as a failure in the running supervisor. Two real failures followed by a restart within 10 minutes therefore set the restart latch, and blocking stays off until it is cleared.
+
+Still open: a longer suspend run, calls, the microphone, and Type-C earphones with real button presses. The phone's own keys were checked with the `f11b4be` build only.

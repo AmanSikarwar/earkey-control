@@ -2,6 +2,8 @@
 
 Maintainer decision, 4 November 2026: MIT source, public repository `AmanSikarwar/earkey-control`, **release when everything is implemented**. No installable release is authorized or eligible in Stage 0. Source publication and a documentation PR are distinct from publishing a module release. A release still requires specification acceptance; completed source alone is insufficient.
 
+Pre-releases follow [decision 0010](decisions/0010-public-beta.md): the acceptance in steps 1 and 4 is replaced by an install check on the reference phone, and the notes must name what was not tested. The other steps apply.
+
 1. Close all critical blockers: wrong-device capture, input loss, audio/microphone regression, policy/security flaws, boot delay and unreliable recovery. Complete intended stable features and applicable physical/environment evidence; keep missing manager/hardware rows truthful.
 2. Use a release PR to align README, changelog, support matrix, recovery/install/rollback instructions, notices, version and monotonically increasing integer versionCode across stable/prerelease ordering. No version is assigned in Stage 0. Confirm actual repository merge/review/check policy and disclose missing independent review where relevant.
 3. Select the exact clean reviewed main commit after required checks. Build and inventory final assets with pinned tooling, compare two clean builds, generate checksums/notices/provenance, and record digests **before** physical acceptance. Changed bytes require affected acceptance again.

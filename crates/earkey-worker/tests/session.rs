@@ -1,7 +1,7 @@
 #![cfg(any(target_os = "linux", target_os = "android"))]
 
 use earkey_supervisor::{Gate, Limits, Phase};
-use earkey_worker::session::{daemon, daemon_status, failure_status};
+use earkey_worker::session::{daemon, daemon_status, failure_status, stopped_from_outside};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -138,6 +138,20 @@ fn repeated_failures_persist_the_latch_and_clearing_it_restarts() {
         ),
         "time=1797834083\nfault=UnexpectedExit\nfailures=3\nworker_state=proxy:PermissionDenied\n"
     );
+    let stopped = Some("state=stopped\nactive_generation=0\n");
+    let active = Some("state=active:generation=1\nactive_generation=1\n");
+    assert!(stopped_from_outside(&failed[0], stopped));
+    assert!(!stopped_from_outside(&failed[0], active));
+    assert!(!stopped_from_outside(&failed[0], None));
+    assert!(
+        !stopped_from_outside(&failed[2], stopped),
+        "a latch is always saved"
+    );
+    let stalled = earkey_supervisor::Status {
+        last_fault: Some(earkey_supervisor::Fault::ProgressStalled),
+        ..failed[0]
+    };
+    assert!(!stopped_from_outside(&stalled, stopped));
     let statuses = statuses.into_inner().unwrap();
     assert!(
         statuses

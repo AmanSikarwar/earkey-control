@@ -12,7 +12,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "module"
 PACKAGER = ROOT / "tools/package-module.py"
-ELF = ROOT / "target/stage6/83b8ab3/earkey-worker-arm64-api31"
+ELF = ROOT / "target/stage6/dc1f19d/earkey-worker-arm64-api31"
 STORAGE = "/data/adb/earkey_control"
 
 

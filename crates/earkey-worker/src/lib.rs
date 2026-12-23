@@ -9,6 +9,7 @@ pub mod inventory;
 pub mod layout;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod proxy;
+pub mod report;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod run;
 pub mod selection;

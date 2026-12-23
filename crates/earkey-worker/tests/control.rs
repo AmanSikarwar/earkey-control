@@ -352,4 +352,40 @@ mod live {
             Err(ControlError::AmbiguousCandidates)
         ));
     }
+
+    #[test]
+    fn a_report_shows_wired_inputs_and_only_counts_the_rest() {
+        let dir = Dir::new();
+        let store = Store::open_dir(&dir.0).unwrap();
+        let root = Root::new();
+        root.earphones("1-1", "event9", 73);
+        root.earphones("1-2", "event10", 74);
+        let other = root
+            .0
+            .join("sys/devices/platform/soc/1-2/1-2:1.3/0003:0020:0B21.0001/input/input10");
+        root.write(&other.join("name"), "Private Person's Keyboard");
+        root.write(&other.join("id/bustype"), "0005");
+        root.write(
+            &root.0.join("data/adb/modules/earkey_control/module.prop"),
+            "id=earkey_control\nversion=9.9.9",
+        );
+        fs::create_dir_all(root.0.join("data/adb/ap")).unwrap();
+        let lines = earkey_worker::report::lines(&store, &root.0, |name| {
+            (name == "ro.product.model").then(|| "Phone".to_owned())
+        });
+        for (key, value) in [
+            ("earkey", "9.9.9"),
+            ("root", "APatch"),
+            ("model", "Phone"),
+            ("other_inputs", "1"),
+            ("enrollments", "0"),
+            (
+                "input",
+                "Generic Xiaomi Type-C Earphones 1|0003:0020:0b21:0201|types=0,1,4|keys=113,114,115,139,163,164,165,582|usb=ok|jack=not_jack",
+            ),
+        ] {
+            assert_eq!(get(&lines, key), [value], "{key}");
+        }
+        assert!(!format!("{lines:?}").contains("Private"));
+    }
 }

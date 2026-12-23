@@ -3,7 +3,7 @@
 //! Any node that cannot be fully observed fails the whole scan, so an
 //! unreadable duplicate cannot hide an ambiguity from the matcher.
 
-use earkey_policy::identity::{Candidate, LinuxKey, NodeInstance, UsbHid};
+use earkey_policy::identity::{BUS_USB, Candidate, LinuxKey, NodeInstance, UsbHid};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -13,7 +13,6 @@ const MAX_NODES: usize = 64;
 const MAX_ATTRIBUTE: u64 = 4096;
 const MAX_NAME: usize = 256;
 const MAX_BITMAP_WORDS: usize = 64;
-const BUS_USB: u16 = 3;
 const USB_CLASS_AUDIO: u8 = 1;
 const USB_CLASS_HID: u8 = 3;
 

@@ -85,6 +85,16 @@ pub fn failure_status(
     )
 }
 
+/// Takes a failure record once supervision continues after it. A shutdown can
+/// end the worker first, and its record is dropped.
+pub fn due_failure(pending: &mut Option<String>, phase: Phase, closing: bool) -> Option<String> {
+    if matches!(phase, Phase::Stopping { .. } | Phase::WaitingToRestart) {
+        return None;
+    }
+    let shutdown = closing && matches!(phase, Phase::Inactive(_));
+    pending.take().filter(|_| !shutdown)
+}
+
 /// Unbounded supervision for the module service.
 ///
 /// The restart latch is persisted through `persist_latch`; a failed write is

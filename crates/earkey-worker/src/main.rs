@@ -82,6 +82,7 @@ fn run(command: Command<'_>) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        let mut pending = None;
         // SAFETY: This process reaps children only through the adapter.
         let result = unsafe {
             earkey_worker::session::daemon(
@@ -97,12 +98,16 @@ fn run(command: Command<'_>) -> ExitCode {
                 &STOP,
                 |status, failed| {
                     use earkey_policy::store::Runtime;
-                    use earkey_worker::session::{daemon_status, failure_status};
+                    use earkey_worker::session::{daemon_status, due_failure, failure_status};
+                    use std::sync::atomic::Ordering;
                     let _ = store.write_runtime(Runtime::Supervisor, &daemon_status(status));
                     if failed {
                         let worker = store.read_runtime(Runtime::Worker).ok().flatten();
                         let now = std::time::SystemTime::now();
-                        let text = failure_status(status, now, worker.as_deref());
+                        pending = Some(failure_status(status, now, worker.as_deref()));
+                    }
+                    let closing = shutting_down() || STOP.load(Ordering::SeqCst);
+                    if let Some(text) = due_failure(&mut pending, status.phase, closing) {
                         let _ = store.write_runtime(Runtime::Failure, &text);
                     }
                 },

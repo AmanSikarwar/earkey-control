@@ -40,6 +40,7 @@ pub struct Context<'a> {
     /// Wait between passes while inactive, and the policy watch interval.
     pub poll: Duration,
     pub readiness: Duration,
+    /// Forwarding bounds; the loop ignores the session limit.
     pub forward: forward::Limits,
 }
 
@@ -295,7 +296,10 @@ fn pump(
             &proxy,
             acquired.evidence,
             &acquired.groups,
-            ctx.forward,
+            forward::Limits {
+                session: None,
+                ..ctx.forward
+            },
             stop,
             &mut tally,
             |step| {
